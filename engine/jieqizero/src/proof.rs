@@ -369,7 +369,9 @@ mod tests {
 
     #[test]
     fn kills_beyond_the_probes_reach_are_proven() {
-        // A kill in four moves, which the tree's probes (three moves deep) cannot see.
+        // A kill in four moves that all give jiang, which the tree's probes (three moves deep)
+        // cannot see. Quiet moves kill sooner (c7e7, then e7e8 leaves Black without a legal
+        // move), but neither the probes nor the proof search try them.
         let text = "4g4/8H/2R6/9/9/9/9/9/9/1C3G3 r - - 0 1";
         let position: Position = text.parse().unwrap();
         let (board, pools, limit) = (position.board(), position.pools(), position.limit_count());

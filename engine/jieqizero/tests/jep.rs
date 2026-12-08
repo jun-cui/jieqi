@@ -6,7 +6,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-use jieqi_core::{Move, Position};
+use jieqi_core::{Board, Move, Position};
 use serde_json::{Value, json};
 
 const START: &str =
@@ -241,15 +241,51 @@ fn an_analysis_goes_on_until_it_is_stopped() {
 #[test]
 fn a_kill_beyond_the_trees_probes_is_found_and_played_at_once() {
     let mut e = Engine::start();
-    // A kill in four moves, found by the proof search beside the tree.
-    e.send(json!({"type": "position", "view": "public",
-        "start": "4g4/8H/2R6/9/9/9/9/9/9/1C3G3 r - - 0 1", "moves": []}));
+    // The proof search beside the tree proves a kill in four moves that all give jiang (c7c9
+    // first), beyond the tree's probes. A quicker kill ends with a quiet move (c7e7, then e7e8
+    // leaves Black without a legal move), which only the tree can find: which proof comes first
+    // depends on the machine. Either ends the search, and what the engine claims must hold.
+    let start = "4g4/8H/2R6/9/9/9/9/9/9/1C3G3 r - - 0 1";
+    e.send(json!({"type": "position", "view": "public", "start": start, "moves": []}));
     e.send(json!({"type": "go", "id": "k4", "limits": {"time_ms": 20000}}));
     let started = std::time::Instant::now();
     let mv = e.expect(Engine::kind("move"));
-    assert_eq!(mv["score"]["kill"], 4);
-    assert_eq!(mv["move"], "c7c9");
     assert!(started.elapsed() < Duration::from_secs(10), "a proven kill ends the search");
+    let kill = mv["score"]["kill"].as_u64().expect("a proven kill");
+    assert!((2..=4).contains(&kill), "no quicker than possible, no slower than the proof: {mv}");
+    let mut board = start.parse::<Position>().unwrap().board().clone();
+    let played = Move::parse(mv["move"].as_str().expect("a move")).expect("a move");
+    assert!(wins_after(&mut board, played, kill), "{mv} is no kill in {kill}");
+}
+
+#[test]
+fn the_kill_check_agrees_with_a_brute_force_search() {
+    // From the reference implementation: c7e7 kills in two, c7c9 in three but not in two.
+    let position: Position = "4g4/8H/2R6/9/9/9/9/9/9/1C3G3 r - - 0 1".parse().unwrap();
+    let mut board = position.board().clone();
+    let mv = |text| Move::parse(text).unwrap();
+    assert!(wins_after(&mut board, mv("c7e7"), 2));
+    assert!(!wins_after(&mut board, mv("c7c9"), 2));
+    assert!(wins_after(&mut board, mv("c7c9"), 3));
+    assert_eq!(board, *position.board(), "the board is left as it was");
+}
+
+/// Whether, after `mv`, the side that made it wins within `n` of its own moves however the other
+/// side answers: a side without a legal move has lost (rule 8.1). Exact for positions without
+/// dark pieces and for lines too short for the repetition rules and the move limit.
+fn wins_after(board: &mut Board, mv: Move, n: u64) -> bool {
+    let undo = board.make_move(mv, None);
+    let replies = board.legal_moves();
+    let won = replies.is_empty()
+        || (n > 1
+            && replies.iter().all(|&reply| {
+                let answer = board.make_move(reply, None);
+                let won = board.legal_moves().iter().any(|&next| wins_after(board, next, n - 1));
+                board.unmake_move(answer);
+                won
+            }));
+    board.unmake_move(undo);
+    won
 }
 
 #[test]
