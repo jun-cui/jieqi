@@ -9,6 +9,8 @@ on:
     paths:
       - standard/**
       - .github/workflows/standard.yml
+  # Also by hand, from the Actions tab.
+  workflow_dispatch:
 
 permissions:
   contents: read

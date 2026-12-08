@@ -19,6 +19,8 @@ on:
       - standard/reference/**
       - package*.json
       - .github/workflows/gui.yml
+  # Also by hand, from the Actions tab.
+  workflow_dispatch:
 
 permissions:
   contents: read
