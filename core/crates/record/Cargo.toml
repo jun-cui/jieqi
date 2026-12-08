@@ -1,0 +1,21 @@
+[package]
+name = "jieqi-record"
+description = "Jieqi (揭棋) game records (JGR): reading, checking, redacting and writing, as defined by jieqi-standard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["jieqi", "xiangqi", "game-record"]
+categories = ["game-engines", "parser-implementations"]
+
+[dependencies]
+jieqi-board.workspace = true
+jieqi-game = { workspace = true, features = ["serde"] }
+jieqi-shuffle.workspace = true
+indexmap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

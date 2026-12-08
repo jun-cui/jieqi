@@ -1,0 +1,22 @@
+[package]
+name = "jieqizero-native"
+description = "What JieqiZero's trainer loads with ctypes: self-play and matches driven by PyTorch, and training samples read from self-play records with the engine's own encoder"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "jieqizero_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+jieqi-core = { workspace = true, features = ["shuffle", "record"] }
+jieqi-engine-kit.workspace = true
+jieqizero = { path = "../../../engine/jieqizero", default-features = false }
+serde_json.workspace = true
+
+[lints]
+workspace = true

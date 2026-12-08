@@ -1,0 +1,306 @@
+{
+  "description": "Every tenth position of the demonstration game, analyzed by the baseline engine at depth 2, once from the side to move's own view and once from the arbiter's view (layout known). ev_difference is arbiter ev minus player ev. See spec/08-probability.md, section 6.",
+  "game": "examples/demo-match/game-arbiter.jgr",
+  "positions": [
+    {
+      "after": 10,
+      "side_to_move": "red",
+      "dark_pieces": {
+        "red": 10,
+        "black": 10
+      },
+      "player_view": {
+        "move": "e2e6",
+        "display": "C5+4",
+        "ev": 0.5956
+      },
+      "arbiter_view": {
+        "move": "e2e6",
+        "display": "C5+4",
+        "ev": 0.6723
+      },
+      "ev_difference": 0.0767,
+      "same_move": true
+    },
+    {
+      "after": 20,
+      "side_to_move": "red",
+      "dark_pieces": {
+        "red": 10,
+        "black": 5
+      },
+      "player_view": {
+        "move": "e1e2",
+        "display": "G5+1",
+        "ev": 0.8447
+      },
+      "arbiter_view": {
+        "move": "e1d1",
+        "display": "G5.6",
+        "ev": 0.7938
+      },
+      "ev_difference": -0.0509,
+      "same_move": false
+    },
+    {
+      "after": 30,
+      "side_to_move": "red",
+      "dark_pieces": {
+        "red": 7,
+        "black": 2
+      },
+      "player_view": {
+        "move": "i2e2",
+        "display": "C1.5",
+        "ev": 0.7936
+      },
+      "arbiter_view": {
+        "move": "i2e2",
+        "display": "C1.5",
+        "ev": 0.7625
+      },
+      "ev_difference": -0.0311,
+      "same_move": true
+    },
+    {
+      "after": 40,
+      "side_to_move": "red",
+      "dark_pieces": {
+        "red": 4,
+        "black": 2
+      },
+      "player_view": {
+        "move": "e2d2",
+        "display": "G5.6",
+        "ev": 0.7102
+      },
+      "arbiter_view": {
+        "move": "e2d2",
+        "display": "G5.6",
+        "ev": 0.6822
+      },
+      "ev_difference": -0.028,
+      "same_move": true
+    },
+    {
+      "after": 50,
+      "side_to_move": "red",
+      "dark_pieces": {
+        "red": 4,
+        "black": 1
+      },
+      "player_view": {
+        "move": "e2d2",
+        "display": "G5.6",
+        "ev": 0.6652
+      },
+      "arbiter_view": {
+        "move": "e2d2",
+        "display": "G5.6",
+        "ev": 0.6834
+      },
+      "ev_difference": 0.0182,
+      "same_move": true
+    },
+    {
+      "after": 60,
+      "side_to_move": "red",
+      "dark_pieces": {
+        "red": 2,
+        "black": 1
+      },
+      "player_view": {
+        "move": "g6h8",
+        "display": "H3+2",
+        "ev": 0.5882
+      },
+      "arbiter_view": {
+        "move": "g6h8",
+        "display": "H3+2",
+        "ev": 0.4286
+      },
+      "ev_difference": -0.1596,
+      "same_move": true
+    },
+    {
+      "after": 70,
+      "side_to_move": "red",
+      "dark_pieces": {
+        "red": 2,
+        "black": 0
+      },
+      "player_view": {
+        "move": "c9d9",
+        "display": "C7.6",
+        "ev": 0.3703
+      },
+      "arbiter_view": {
+        "move": "c9d9",
+        "display": "C7.6",
+        "ev": 0.3172
+      },
+      "ev_difference": -0.0531,
+      "same_move": true
+    },
+    {
+      "after": 80,
+      "side_to_move": "red",
+      "dark_pieces": {
+        "red": 0,
+        "black": 0
+      },
+      "player_view": {
+        "move": "d9d8",
+        "display": "C6-1",
+        "ev": 0.3116
+      },
+      "arbiter_view": {
+        "move": "d9d8",
+        "display": "C6-1",
+        "ev": 0.3116
+      },
+      "ev_difference": 0,
+      "same_move": true
+    },
+    {
+      "after": 90,
+      "side_to_move": "red",
+      "dark_pieces": {
+        "red": 0,
+        "black": 0
+      },
+      "player_view": {
+        "move": "d2d1",
+        "display": "G6-1",
+        "ev": 0.2456
+      },
+      "arbiter_view": {
+        "move": "d2d1",
+        "display": "G6-1",
+        "ev": 0.2456
+      },
+      "ev_difference": 0,
+      "same_move": true
+    },
+    {
+      "after": 100,
+      "side_to_move": "red",
+      "dark_pieces": {
+        "red": 0,
+        "black": 0
+      },
+      "player_view": {
+        "move": "b9a9",
+        "display": "C8.9",
+        "ev": 0.1957
+      },
+      "arbiter_view": {
+        "move": "b9a9",
+        "display": "C8.9",
+        "ev": 0.1957
+      },
+      "ev_difference": 0,
+      "same_move": true
+    },
+    {
+      "after": 110,
+      "side_to_move": "red",
+      "dark_pieces": {
+        "red": 0,
+        "black": 0
+      },
+      "player_view": {
+        "move": "b9c9",
+        "display": "C8.7",
+        "ev": 0.1746
+      },
+      "arbiter_view": {
+        "move": "b9c9",
+        "display": "C8.7",
+        "ev": 0.1746
+      },
+      "ev_difference": 0,
+      "same_move": true
+    },
+    {
+      "after": 120,
+      "side_to_move": "red",
+      "dark_pieces": {
+        "red": 0,
+        "black": 0
+      },
+      "player_view": {
+        "move": "c9b9",
+        "display": "C7.8",
+        "ev": 0.1682
+      },
+      "arbiter_view": {
+        "move": "c9b9",
+        "display": "C7.8",
+        "ev": 0.1682
+      },
+      "ev_difference": 0,
+      "same_move": true
+    },
+    {
+      "after": 130,
+      "side_to_move": "red",
+      "dark_pieces": {
+        "red": 0,
+        "black": 0
+      },
+      "player_view": {
+        "move": "f6f8",
+        "display": "C4+2",
+        "ev": 0.1678
+      },
+      "arbiter_view": {
+        "move": "f6f8",
+        "display": "C4+2",
+        "ev": 0.1678
+      },
+      "ev_difference": 0,
+      "same_move": true
+    },
+    {
+      "after": 140,
+      "side_to_move": "red",
+      "dark_pieces": {
+        "red": 0,
+        "black": 0
+      },
+      "player_view": {
+        "move": "f8d8",
+        "display": "C4.6",
+        "ev": 0.1678
+      },
+      "arbiter_view": {
+        "move": "f8d8",
+        "display": "C4.6",
+        "ev": 0.1678
+      },
+      "ev_difference": 0,
+      "same_move": true
+    },
+    {
+      "after": 150,
+      "side_to_move": "red",
+      "dark_pieces": {
+        "red": 0,
+        "black": 0
+      },
+      "player_view": {
+        "move": "d8e8",
+        "display": "C6.5",
+        "ev": 0.0979
+      },
+      "arbiter_view": {
+        "move": "d8e8",
+        "display": "C6.5",
+        "ev": 0.0979
+      },
+      "ev_difference": 0,
+      "same_move": true
+    }
+  ]
+}

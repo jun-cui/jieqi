@@ -1,0 +1,14 @@
+{
+  "name": "jieqi-arena",
+  "private": true,
+  "description": "Jieqi Arena: matches between two engines, with the arena as the arbiter of sealed shuffles.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test \"test/*.test.js\""
+  },
+  "engines": {
+    "node": ">=22.12"
+  }
+}

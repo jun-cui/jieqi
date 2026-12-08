@@ -1,5 +1,23 @@
+# Cargo
+/target/
+
+# Training: runs, installed engines, the Python environment
+/runs/
+/engines/
+/train/.venv/
+__pycache__/
+*.pyc
+
+# npm
 node_modules/
 *.log.tmp
+
+# The GUI's settings and the arena's matches
+/gui/settings.json
+/arena/settings.json
+/arena/matches/
+
+# Editors and systems
+.claude/
 .DS_Store
 Thumbs.db
-.claude/

@@ -1,0 +1,21 @@
+[package]
+name = "jieqi-game"
+description = "Jieqi (揭棋) positions, move codes, games and results, as defined by jieqi-standard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["jieqi", "xiangqi", "board-game", "notation"]
+categories = ["game-engines"]
+
+[features]
+# Reading and writing positions, move codes, views and the like as JSON strings.
+serde = ["dep:serde_core"]
+
+[dependencies]
+jieqi-board.workspace = true
+serde_core = { workspace = true, optional = true }
+
+[lints]
+workspace = true

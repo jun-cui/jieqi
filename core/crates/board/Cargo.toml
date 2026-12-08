@@ -1,0 +1,13 @@
+[package]
+name = "jieqi-board"
+description = "The Jieqi (揭棋) board: points, pieces, bitboards, attack tables and legal move generation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["jieqi", "xiangqi", "bitboard", "move-generation"]
+categories = ["game-engines"]
+
+[lints]
+workspace = true

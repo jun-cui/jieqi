@@ -1,0 +1,50 @@
+[package]
+name = "jieqi-core"
+description = "The rules of Jieqi (揭棋) on bitboards, with the positions, records and shuffles of jieqi-standard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["jieqi", "xiangqi", "bitboard", "move-generation", "board-game"]
+categories = ["game-engines"]
+
+[features]
+default = ["record", "secure"]
+# Game records (JGR).
+record = ["shuffle", "dep:jieqi-record"]
+# Shuffles, seeded layouts and commitments.
+shuffle = ["dep:jieqi-shuffle"]
+# Shuffles and salts from the operating system's secure random source.
+secure = ["shuffle", "jieqi-shuffle/secure"]
+# Reading and writing positions, move codes, views and the like as JSON strings.
+serde = ["jieqi-game/serde"]
+
+[dependencies]
+jieqi-board.workspace = true
+jieqi-game.workspace = true
+jieqi-record = { workspace = true, optional = true }
+jieqi-shuffle = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[[example]]
+name = "arbiter"
+required-features = ["record", "secure"]
+
+[[test]]
+name = "conformance"
+required-features = ["record"]
+
+[[test]]
+name = "record"
+required-features = ["record"]
+
+[[bench]]
+name = "speed"
+harness = false
+required-features = ["shuffle"]
+
+[lints]
+workspace = true

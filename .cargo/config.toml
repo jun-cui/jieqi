@@ -1,0 +1,4 @@
+# Use every instruction the build machine has (POPCNT, TZCNT, AVX-512 and so on).
+# This only affects builds inside this repository, not programs elsewhere that depend on it.
+[build]
+rustflags = ["-C", "target-cpu=native"]

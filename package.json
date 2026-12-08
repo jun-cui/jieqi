@@ -1,0 +1,25 @@
+{
+  "name": "jieqi",
+  "private": true,
+  "description": "Jieqi (揭棋): the standard, the rules library, the engine, the GUI and the arena.",
+  "license": "MIT",
+  "workspaces": [
+    "standard/reference",
+    "shared",
+    "gui",
+    "arena"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "gui": "node gui/server.js",
+    "arena": "node arena/server.js",
+    "viewer": "npm run viewer -w jieqi-standard",
+    "check": "npm run check:standard && npm run check:core && npm run check:apps && npm run check:docs",
+    "check:standard": "npm run check -w jieqi-standard",
+    "check:core": "cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo test --workspace --all-features",
+    "check:apps": "npm test -w jieqi-shared && npm test -w jieqi-gui && npm test -w jieqi-arena",
+    "check:docs": "node standard/reference/scripts/check-docs.js ."
+  }
+}

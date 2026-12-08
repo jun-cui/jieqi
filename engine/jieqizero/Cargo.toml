@@ -1,0 +1,36 @@
+[package]
+name = "jieqizero"
+description = "JieqiZero, a Jieqi (揭棋) engine: Monte Carlo tree search with exact chance nodes, guided by a transformer trained by self-play from zero"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["jieqi", "xiangqi", "engine", "mcts", "alphazero"]
+categories = ["game-engines"]
+publish = false
+
+[features]
+default = ["ort"]
+# Networks run with ONNX Runtime: DirectML on Windows, the CPU everywhere. Without it the engine
+# plays with the uniform evaluator alone, as the training library does, whose networks run in
+# PyTorch.
+ort = ["dep:ort"]
+
+[dependencies]
+jieqi-core = { workspace = true, features = ["shuffle", "record"] }
+jieqi-engine-kit.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "download-binaries", "tls-native", "api-24", "directml"] }
+
+[target.'cfg(not(windows))'.dependencies]
+ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "download-binaries", "tls-native", "api-24"] }
+
+[[bin]]
+name = "jieqizero"
+path = "src/main.rs"
+
+[lints]
+workspace = true

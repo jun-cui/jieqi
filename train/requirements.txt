@@ -1,0 +1,3 @@
+numpy>=1.26
+# JieqiZero writes its networks as ONNX graphs.
+onnx>=1.17

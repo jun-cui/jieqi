@@ -1,0 +1,10 @@
+{
+  "name": "jieqi-shared",
+  "private": true,
+  "description": "What the GUI and the arena share: the local server, engine processes, the engine list, and the board.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  }
+}

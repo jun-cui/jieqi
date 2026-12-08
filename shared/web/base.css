@@ -1,0 +1,280 @@
+/* Shared by the GUI and the arena: colors, type, controls, menus, dialogs, the board.
+   Light by default. In dark mode only the surroundings change: the board stays as it is. */
+
+:root {
+  color-scheme: light;
+  --bg: #f6f6f6;
+  --panel: #ffffff;
+  --panel-2: #f7f6f4;
+  --hover: #efeeec;
+  --press: #e5e3e0;
+  --line: #e2e0dc;
+  --line-2: #cfccc6;
+  --text: #161616;
+  --text-2: #5a5a5a;
+  --text-3: #969696;
+  --accent: #1d3fd0;
+  --accent-2: #1733ad;
+  --accent-soft: #e8ecfc;
+  --on-accent: #ffffff;
+  --active: #ff9a4d;
+  --on-active: #2b1200;
+  --red: #b3121f;
+  --red-soft: #fbe9ea;
+  --ink: #161616;
+  --good: #15803d;
+  --bad: #c62828;
+  --warn: #b45309;
+  --shadow: 0 10px 30px rgb(0 0 0 / 0.14), 0 2px 6px rgb(0 0 0 / 0.08);
+  --radius: 10px;
+  --font: 'Segoe UI', 'Microsoft YaHei UI', system-ui, -apple-system, 'PingFang SC', 'Noto Sans SC', sans-serif;
+  --mono: 'Cascadia Mono', Consolas, ui-monospace, monospace;
+  --pieces: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Noto Sans SC', 'Source Han Sans SC', sans-serif;
+  --river-font: 'KaiTi', 'STKaiti', 'Kaiti SC', 'AR PL UKai CN', serif;
+
+  /* The board and its pieces, the same in both themes. */
+  --board: #e9c285;
+  --board-line: #3f2b14;
+  --board-text: #3f2b14;
+  --river-text: rgb(63 43 20 / 0.4);
+  --piece-red: #aa101c;
+  --piece-red-edge: #730a13;
+  --piece-black: #1b1b1b;
+  --piece-black-edge: #000000;
+  --glyph: #ffffff;
+  --arrow-0: #7b2cbf;
+  --arrow-1: #12873c;
+  --arrow-2: #1d4ed8;
+  --arrow-3: #e2730b;
+  --mark: #1d4ed8;
+  --key-a: #1d4ed8;
+  --key-b: #e2730b;
+  --icon-black: #1b1b1b;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --bg: #121212;
+    --panel: #1b1b1c;
+    --panel-2: #202022;
+    --hover: #29292b;
+    --press: #313134;
+    --line: #2b2b2e;
+    --line-2: #3b3b3f;
+    --text: #ececec;
+    --text-2: #a8a8a8;
+    --text-3: #707070;
+    --accent: #7d9bff;
+    --accent-2: #a3b8ff;
+    --accent-soft: #1f2846;
+    --on-accent: #0b1330;
+    --red: #f06a62;
+    --red-soft: #3a1d1c;
+    --ink: #ececec;
+    --shadow: 0 12px 36px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.4);
+    --key-a: #7d9bff;
+    --icon-black: #e6e6e6;
+  }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #121212;
+  --panel: #1b1b1c;
+  --panel-2: #202022;
+  --hover: #29292b;
+  --press: #313134;
+  --line: #2b2b2e;
+  --line-2: #3b3b3f;
+  --text: #ececec;
+  --text-2: #a8a8a8;
+  --text-3: #707070;
+  --accent: #7d9bff;
+  --accent-2: #a3b8ff;
+  --accent-soft: #1f2846;
+  --on-accent: #0b1330;
+  --red: #f06a62;
+  --red-soft: #3a1d1c;
+  --ink: #ececec;
+  --shadow: 0 12px 36px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.4);
+  --key-a: #7d9bff;
+  --icon-black: #e6e6e6;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.45 var(--font);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+.mono { font-family: var(--mono); font-size: 0.92em; }
+.num { font-variant-numeric: tabular-nums; }
+.muted { color: var(--text-2); }
+.faint { color: var(--text-3); }
+.red { color: var(--red); }
+.ink { color: var(--ink); }
+.hidden { display: none !important; }
+
+/* ------------------------------------------------------------------ Controls */
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 32px; padding: 0 12px; border-radius: 7px;
+  border: 1px solid var(--line-2); background: var(--panel); color: var(--text);
+  cursor: pointer; white-space: nowrap; user-select: none; text-decoration: none;
+}
+.btn:hover { background: var(--hover); }
+.btn:active { background: var(--press); }
+.btn:disabled { opacity: 0.45; cursor: default; background: var(--panel); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.btn.primary:hover { background: var(--accent-2); border-color: var(--accent-2); }
+.btn.ghost { border-color: transparent; background: transparent; }
+.btn.ghost:hover { background: var(--hover); }
+.btn.danger { color: var(--bad); }
+.btn svg { width: 16px; height: 16px; flex: none; }
+
+.icon-btn {
+  display: inline-grid; place-items: center; flex: none;
+  width: 36px; height: 36px; border-radius: 8px; border: 0;
+  background: transparent; color: var(--text); cursor: pointer; position: relative;
+}
+.icon-btn:hover { background: var(--hover); }
+.icon-btn:active { background: var(--press); }
+.icon-btn.on { background: var(--active); color: var(--on-active); }
+.icon-btn:disabled { opacity: 0.3; cursor: default; background: transparent; }
+.icon-btn svg { width: 20px; height: 20px; }
+.icon-btn.sm { width: 28px; height: 28px; border-radius: 6px; color: var(--text-2); }
+.icon-btn.sm:hover { color: var(--text); }
+.icon-btn.sm svg { width: 16px; height: 16px; }
+
+input[type='text'], input[type='number'], input:not([type]), select, textarea {
+  height: 32px; padding: 0 10px; border-radius: 7px;
+  border: 1px solid var(--line-2); background: var(--panel); outline: none; min-width: 0;
+}
+textarea { height: auto; padding: 8px 10px; resize: vertical; }
+input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+select { padding-right: 28px; appearance: none; cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23969696' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 10l5 5 5-5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 7px center; background-size: 16px; }
+input[type='number'] { font-variant-numeric: tabular-nums; }
+input[type='checkbox'] { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
+label.check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; }
+
+/* A row of mutually exclusive choices. */
+.seg { display: inline-flex; padding: 2px; gap: 2px; border-radius: 8px; background: var(--hover); }
+.seg button { border: 0; background: transparent; height: 28px; padding: 0 11px; border-radius: 6px; cursor: pointer; color: var(--text-2); white-space: nowrap; }
+.seg button:hover { color: var(--text); }
+.seg button.on { background: var(--panel); color: var(--text); box-shadow: 0 1px 2px rgb(0 0 0 / 0.14); font-weight: 600; }
+
+.kbd { font: 11px/1 var(--mono); color: var(--text-3); padding: 3px 5px; border: 1px solid var(--line-2); border-radius: 5px; }
+
+/* ------------------------------------------------------------------ Menus and popovers */
+
+.pop {
+  position: fixed; z-index: 50; min-width: 200px; max-width: min(420px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px); overflow: auto;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow);
+  padding: 6px;
+}
+.menu-item {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  height: 34px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent;
+  text-align: left; cursor: pointer; color: var(--text); white-space: nowrap;
+}
+.menu-item:hover, .menu-item:focus-visible { background: var(--hover); outline: none; }
+.menu-item:disabled { opacity: 0.4; cursor: default; background: transparent; }
+.menu-item svg { width: 17px; height: 17px; color: var(--text-2); flex: none; }
+.menu-item .label { flex: 1; }
+.menu-item .sub { color: var(--text-3); font-size: 12px; }
+.menu-sep { height: 1px; background: var(--line); margin: 5px 4px; }
+.menu-head { padding: 6px 10px 4px; font-size: 12px; color: var(--text-3); }
+
+/* ------------------------------------------------------------------ Dialogs */
+
+.scrim {
+  position: fixed; inset: 0; z-index: 40; background: rgb(0 0 0 / 0.35);
+  display: grid; place-items: center; padding: 16px;
+}
+.dialog {
+  width: min(520px, 100%); max-height: calc(100vh - 32px); display: flex; flex-direction: column;
+  background: var(--panel); border-radius: 12px; box-shadow: var(--shadow); border: 1px solid var(--line);
+}
+.dialog.wide { width: min(720px, 100%); }
+.dialog-head { display: flex; align-items: center; gap: 8px; padding: 14px 14px 6px 20px; }
+.dialog-head h2 { margin: 0; font-size: 16px; font-weight: 650; flex: 1; }
+.dialog-body { padding: 8px 20px 16px; overflow: auto; }
+.dialog-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px 16px; border-top: 1px solid var(--line); }
+
+/* Settings-style rows: a label on the left, its control on the right. */
+.rows { display: grid; gap: 2px; }
+.row { display: flex; align-items: center; gap: 12px; min-height: 42px; }
+.row > .label { flex: 1; min-width: 0; }
+.row > .label small { display: block; color: var(--text-3); font-size: 12px; }
+.section-title { font-size: 12px; font-weight: 650; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.04em; margin: 14px 0 4px; }
+.section-title:first-child { margin-top: 4px; }
+
+/* ------------------------------------------------------------------ Toasts */
+
+.toasts { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 60; display: grid; gap: 8px; justify-items: center; pointer-events: none; }
+.toast {
+  pointer-events: auto; max-width: min(560px, calc(100vw - 24px));
+  padding: 9px 14px; border-radius: 9px; background: var(--text); color: var(--bg);
+  box-shadow: var(--shadow); font-size: 13.5px;
+}
+.toast.error { background: var(--bad); color: #fff; }
+
+* { scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+
+/* ------------------------------------------------------------------ Pieces outside the board */
+
+/* A small piece: a disc in its side's color with a white character, as on the board. */
+.chip-piece { display: inline-flex; align-items: center; gap: 3px; font-variant-numeric: tabular-nums; color: var(--text-2); font-size: 12.5px; }
+.chip-piece .g {
+  width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; flex: none;
+  color: var(--glyph); font: 700 13px/1 var(--pieces);
+}
+.chip-piece.red .g { background: var(--piece-red); }
+.chip-piece.black .g { background: var(--piece-black); }
+.chip-piece .g.unknown { font: 700 12px/1 var(--font); }
+.chip-piece.zero { opacity: 0.3; }
+
+/* ------------------------------------------------------------------ Board */
+
+.board { position: relative; width: 100%; user-select: none; -webkit-user-select: none; }
+.board svg { display: block; width: 100%; height: 100%; overflow: visible; touch-action: none; }
+.board .bg { fill: var(--board); }
+.board .grid { stroke: var(--board-line); stroke-width: 1.4; fill: none; }
+.board .frame { stroke: var(--board-line); stroke-width: 3; fill: none; }
+.board .marks path { stroke: var(--board-line); stroke-width: 1.2; fill: none; }
+.board .coord { fill: var(--board-text); font: 600 15px var(--font); }
+.board .coord.zh { font: 600 16px var(--pieces); }
+.board .river { fill: var(--river-text); font: 36px var(--river-font); letter-spacing: 0.5em; }
+
+.board .pc { cursor: default; }
+.board.movable .pc.own { cursor: pointer; }
+.board .pc-face { stroke-width: 1.6; }
+.board .pc.red .pc-face { fill: var(--piece-red); stroke: var(--piece-red-edge); }
+.board .pc.black .pc-face { fill: var(--piece-black); stroke: var(--piece-black-edge); }
+.board .pc-char { font: 700 35px var(--pieces); text-anchor: middle; dominant-baseline: central; fill: var(--glyph); }
+.board .pc-char.peek { opacity: 0.5; }
+.board .pc-char.role { opacity: 0.26; font-size: 30px; }
+.board .pc.dragging { pointer-events: none; }
+
+.board .last { fill: none; stroke: var(--mark); stroke-width: 2.6; stroke-linecap: round; }
+.board .last-from { fill: var(--mark); opacity: 0.6; }
+.board .sel { fill: none; stroke: var(--mark); stroke-width: 3.2; }
+.board .dot { fill: rgb(40 25 10 / 0.42); }
+.board .cap { fill: none; stroke: rgb(40 25 10 / 0.5); stroke-width: 3; }
+.board .jiang { fill: none; stroke: #ff2a2a; stroke-width: 3.5; }
+.board .arrow { opacity: 1; }
+.board .arrow.c0 { fill: var(--arrow-0); }
+.board .arrow.c1 { fill: var(--arrow-1); }
+.board .arrow.c2 { fill: var(--arrow-2); }
+.board .arrow.c3 { fill: var(--arrow-3); }
+.board .arrow.preview { fill: #4b4b4b; opacity: 0.7; }
+.board.editing .pc { cursor: grab; }

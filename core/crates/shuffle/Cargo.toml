@@ -1,0 +1,24 @@
+[package]
+name = "jieqi-shuffle"
+description = "Shuffles, seeded layouts and commitments for Jieqi (揭棋), as defined by jieqi-standard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["jieqi", "xiangqi", "shuffle", "commitment"]
+categories = ["game-engines"]
+
+[features]
+default = ["secure"]
+# Shuffles and salts from the operating system's secure random source.
+secure = ["dep:getrandom"]
+
+[dependencies]
+jieqi-board.workspace = true
+jieqi-game.workspace = true
+getrandom = { workspace = true, optional = true }
+sha2.workspace = true
+
+[lints]
+workspace = true

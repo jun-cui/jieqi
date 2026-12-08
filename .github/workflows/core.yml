@@ -1,0 +1,52 @@
+name: core
+
+on:
+  push:
+    paths:
+      - core/**
+      - standard/conformance/**
+      - .cargo/**
+      - Cargo.*
+      - .github/workflows/core.yml
+  pull_request:
+    paths:
+      - core/**
+      - standard/conformance/**
+      - .cargo/**
+      - Cargo.*
+      - .github/workflows/core.yml
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup update stable --no-self-update
+      - run: cargo test --workspace --all-features --locked
+
+  # Without the instructions of the build machine, AVX-512 among them.
+  portable:
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -C target-cpu=x86-64
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup update stable --no-self-update
+      - run: cargo test --workspace --all-features --locked
+
+  # Every feature on its own, and the oldest Rust that is supported.
+  features:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup toolchain install 1.89 --profile minimal --no-self-update
+      - run: |
+          for features in "" shuffle record secure serde; do
+            cargo +1.89 check -p jieqi-core --locked --no-default-features --features "$features"
+          done

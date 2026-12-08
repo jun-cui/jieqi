@@ -1,0 +1,14 @@
+{
+  "name": "jieqi-gui",
+  "private": true,
+  "description": "Jieqi GUI: play and analyze with any JEP engine, in a window of its own.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test \"test/*.test.js\""
+  },
+  "engines": {
+    "node": ">=22.12"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "format": "jgr",
+  "rules": "jieqi",
+  "view": "arbiter",
+  "tags": {
+    "red": "jieqi-baseline",
+    "black": "jieqi-baseline",
+    "event": "jieqi-standard demonstration match",
+    "site": "local",
+    "date": "2026-11-17",
+    "time_control": "none"
+  },
+  "start": "xxxxgxxxx/9/1x5x1/x1x1x1x1x/9/9/X1X1X1X1X/1X5X1/9/XXXXGXXXX r A2E2H2R2C2S5 a2e2h2r2c2s5 0 1",
+  "shuffle": {
+    "layout": "scsascassheerhrSESHASSSRCAECRH",
+    "salt": "6fa5009475db9e77639184d98816c33244b04cac8e08295eb71a29d605e11d17"
+  },
+  "moves": [
+    "h2h9=S:A", "b7b0=S:R", "h9g9:C", "b0a0:S", "g9f9:S", "e9f9", "b2b8=S", "a0b0", "c0e2=C", "h7h1=H",
+    "e2e6:R", "b0c0", "b8b9:C", "h1f2", "e0e1", "a9b9=S", "e6a6:E", "d9e8=A", "a6a9", "f2d3"
+  ]
+}

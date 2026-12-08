@@ -1,0 +1,5 @@
+@echo off
+rem Jieqi GUI: play and analyze with the engines in engines\. It opens in a window of its own
+rem and stops when that window is closed. Options: --stay (keep running), --lan (phones too).
+where node >nul 2>nul || (echo Jieqi GUI needs Node.js 22.12 or newer: https://nodejs.org & pause & exit /b 1)
+start "Jieqi GUI" /min node "%~dp0gui\server.js" %*

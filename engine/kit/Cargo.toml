@@ -1,0 +1,18 @@
+[package]
+name = "jieqi-engine-kit"
+description = "What every Jieqi engine of this repository shares: the engine protocol (JEP), limits and clocks, arbitrated games, and matches against other engines"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["jieqi", "xiangqi", "engine", "protocol"]
+categories = ["game-engines"]
+publish = false
+
+[dependencies]
+jieqi-core = { workspace = true, features = ["shuffle", "record"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

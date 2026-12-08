@@ -1,0 +1,5 @@
+@echo off
+rem Jieqi Arena: matches between two engines. A match keeps running when its window is closed;
+rem run arena.cmd again to see it. Options: --stay (keep running), --lan (phones too).
+where node >nul 2>nul || (echo Jieqi Arena needs Node.js 22.12 or newer: https://nodejs.org & pause & exit /b 1)
+start "Jieqi Arena" /min node "%~dp0arena\server.js" %*

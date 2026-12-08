@@ -1,0 +1,59 @@
+name: engine
+
+on:
+  push:
+    paths:
+      - engine/**
+      - train/**
+      - core/**
+      - .cargo/**
+      - Cargo.*
+      - .github/workflows/engine.yml
+  pull_request:
+    paths:
+      - engine/**
+      - train/**
+      - core/**
+      - .cargo/**
+      - Cargo.*
+      - .github/workflows/engine.yml
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup update stable --no-self-update
+      - run: cargo test --release -p jieqi-engine-kit -p jieqifish -p jieqifish-loader -p jieqizero -p jieqizero-native --locked
+
+  # Without the instructions of the build machine: the portable network code.
+  portable:
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -C target-cpu=x86-64
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup update stable --no-self-update
+      - run: cargo test --release -p jieqi-engine-kit -p jieqifish -p jieqifish-loader -p jieqizero -p jieqizero-native --locked
+
+  # The trainers against their engines, on the CPU: a few games, a network, its export.
+  pipeline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup update stable --no-self-update
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu && pip install -r train/requirements.txt
+      - run: cargo build --release -p jieqifish -p jieqifish-loader -p jieqizero -p jieqizero-native --locked
+      - run: python -m jieqi_train selftest
+        working-directory: train
+      - run: python -m jieqi_train selftest --engine jieqizero
+        working-directory: train

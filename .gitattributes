@@ -1,4 +1,10 @@
-# Vectors, records, and transcripts are compared byte for byte: keep LF everywhere.
+# Vectors, records and transcripts are compared byte for byte: keep LF everywhere.
 * text=auto eol=lf
 *.jgr text eol=lf linguist-language=JSON
 *.jgrl text eol=lf linguist-language=JSON
+*.ico binary
+*.png binary
+*.woff2 binary
+# Windows scripts run more reliably with CRLF.
+*.cmd text eol=crlf
+*.ps1 text eol=crlf

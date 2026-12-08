@@ -1,0 +1,42 @@
+[workspace]
+members = ["core", "core/crates/*", "engine/kit", "engine/jieqifish", "engine/jieqizero", "train/jieqifish/loader", "train/jieqizero/native"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+repository = "https://github.com/jun-cui/jieqi"
+
+[workspace.dependencies]
+jieqi-board = { path = "core/crates/board", version = "0.1.0" }
+jieqi-core = { path = "core", version = "0.1.0", default-features = false }
+jieqi-engine-kit = { path = "engine/kit", version = "0.1.0" }
+jieqifish = { path = "engine/jieqifish", version = "0.2.0" }
+jieqi-game = { path = "core/crates/game", version = "0.1.0" }
+jieqi-record = { path = "core/crates/record", version = "0.1.0" }
+jieqi-shuffle = { path = "core/crates/shuffle", version = "0.1.0", default-features = false }
+
+getrandom = "0.4"
+indexmap = { version = "2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_core = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.11"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+
+# The tests walk millions of positions; an unoptimized build would take minutes.
+[profile.test]
+opt-level = 3

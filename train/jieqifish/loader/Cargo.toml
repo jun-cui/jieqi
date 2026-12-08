@@ -1,0 +1,20 @@
+[package]
+name = "jieqifish-loader"
+description = "Reads Jieqifish's self-play records into training batches for its Python trainer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jieqi-core.workspace = true
+jieqifish.workspace = true
+jieqi-engine-kit.workspace = true
+
+[lints]
+workspace = true

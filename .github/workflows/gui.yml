@@ -1,0 +1,39 @@
+name: gui and arena
+
+on:
+  push:
+    paths:
+      - gui/**
+      - arena/**
+      - shared/**
+      - standard/conformance/**
+      - standard/reference/**
+      - package*.json
+      - .github/workflows/gui.yml
+  pull_request:
+    paths:
+      - gui/**
+      - arena/**
+      - shared/**
+      - standard/conformance/**
+      - standard/reference/**
+      - package*.json
+      - .github/workflows/gui.yml
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check:apps

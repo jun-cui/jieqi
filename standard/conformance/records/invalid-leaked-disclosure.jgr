@@ -1,0 +1,46 @@
+{
+  "format": "jgr",
+  "rules": "jieqi",
+  "view": "public",
+  "tags": {
+    "red": "jieqi-baseline",
+    "black": "jieqi-baseline",
+    "event": "jieqi-standard demonstration match",
+    "site": "local",
+    "date": "2026-11-17",
+    "time_control": "none"
+  },
+  "start": "xxxxgxxxx/9/1x5x1/x1x1x1x1x/9/9/X1X1X1X1X/1X5X1/9/XXXXGXXXX r A2E2H2R2C2S5 a2e2h2r2c2s5 0 1",
+  "shuffle": {
+    "commitment": "sha256:78c65e15cf9303f185159070d7684f8871a9430984962f9f675c2aca977783d2"
+  },
+  "moves": [
+    "h2h9=S:A", "b7b0=S:?", "h9g9:?", "b0a0:?", "g9f9:?", "e9f9", "b2b8=S", "a0b0", "c0e2=C", "h7h1=H",
+    "e2e6:?", "b0c0", "b8b9:?", "h1f2", "e0e1", "a9b9=S", "e6a6:?", "d9e8=A", "a6a9", "f2d3",
+    "e1e2", "d3c1", "e2d2", "c1e0", "d0e1=A", "i6i5=R", "a9c9:?", "i9i7=S", "g0i2=C", "i5i3:?",
+    "i2e2", "i3h3", "i0i7=H", "e0c1", "e1d0", "c1e2", "d2e2", "h3g3:?", "e3e4=S", "g3e3",
+    "e2d2", "e3d3", "d2e2", "d3e3", "e2d2", "e3d3", "d2e2", "d3d0", "i7g6:?", "d0e0",
+    "e2d2", "e0d0", "d2e2", "d0e0", "f0e1=E", "e0h0:?", "e1g3", "h0e0", "e2d2", "e0e4",
+    "g6h8", "f9e9", "d2d1", "c6c5=E", "g3i5", "e8d7", "i5g7", "e9e8", "g7e5", "e4e5",
+    "c9d9", "e5e1", "d1d2", "e1e2", "d2d1", "c5a3:?", "c3c4=E", "e2e1", "d1d2", "e8e9",
+    "d9d8", "c0d0", "h8f7", "e9d9", "c4a6", "e1e7", "d8a8", "e7f7", "a8a9", "b9b8",
+    "d2d1", "f7f6", "d1d0", "f6a6", "a9c9", "a6c6", "c9b9", "c6c0", "d0d1", "d9e9",
+    "b9a9", "a3c1", "a9c9", "c0e0", "c9b9", "b8b7", "b9c9", "b7b6", "c9b9", "b6b5",
+    "b9c9", "b5b4", "c9b9", "b4b3", "b9c9", "b3b2", "c9b9", "b2c2", "b9c9", "e0c0",
+    "c9b9", "e9e8", "b9d9", "e8e7", "d9d8", "c0e0", "d8f8", "d7e6", "f8f6", "e6d5",
+    "f6f8", "e7d7", "f8f7", "d7d8", "f7f8", "d8d9", "f8f9", "d9e9", "f9f8", "e0c0",
+    "f8d8", "e9e8", "d8d9", "e8e7", "d9d8", "d5c4", "d8d7", "c4d3", "d7d8", "c0e0",
+    "d8e8", "e7e8"
+  ],
+  "annotations": [
+    {
+      "after": 0,
+      "visibility": "public",
+      "comment": "Sealed shuffle sha256:78c65e15cf9303f185159070d7684f8871a9430984962f9f675c2aca977783d2"
+    }
+  ],
+  "result": {
+    "outcome": "black-win",
+    "reason": "trap"
+  }
+}
