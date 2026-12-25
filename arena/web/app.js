@@ -1,7 +1,9 @@
 // Jieqi Arena: the page. New match, the match itself, and the matches before it.
 
 import { Position, Game, START_JPS, RED, BLACK } from 'jieqi-standard';
-import { h, s, fill, api, toast, popover, segmented, dialog, formatNodes, formatMs, optionControl } from '/shared/dom.js';
+import {
+  h, s, fill, api, toast, popover, segmented, dialog, formatNodes, formatMs, formatClock, clockLabel, clockFields, optionControl,
+} from '/shared/dom.js';
 import { icon } from '/shared/icons.js';
 import { Board } from '/shared/board.js';
 import { Socket } from '/shared/socket.js';
@@ -15,9 +17,9 @@ const REASONS = {
 const RULESETS = [
   ['jieqi', 'Jieqi'],
   ['jieqi+open-capture', 'Jieqi, captures told to both'],
-  ['jieqi+confined', 'Jieqi, Advisors and Elephants confined'],
 ];
-const LIMITS = [['nodes', 'Nodes'], ['depth', 'Depth'], ['time', 'Time'], ['clock', 'Clock']];
+const LIMITS = [['nodes', 'Nodes a move'], ['depth', 'Depth'], ['time', 'Time a move'], ['clock', 'Game clock']];
+const USUAL_CLOCKS = [[10000, 100], [60000, 600], [180000, 2000], [300000, 3000], [600000, 5000]];
 
 const st = {
   engines: [],
@@ -69,7 +71,7 @@ function limitText(l) {
   if (l.kind === 'nodes') return `${formatNodes(l.nodes)} nodes`;
   if (l.kind === 'depth') return `depth ${l.depth}`;
   if (l.kind === 'time') return `${formatMs(l.timeMs)} a move`;
-  return `${l.baseMs / 1000}+${l.incMs / 1000} s`;
+  return clockLabel(l.baseMs, l.incMs);
 }
 
 // ================================================================== Layout
@@ -100,9 +102,8 @@ function render() {
 // ================================================================== New match
 
 function defaultForm(last) {
-  // Installed engines (engines/<folder>) first, newest first: usually the run in training against the one before.
-  const found = st.engines.filter((e) => e.source === 'found')
-    .sort((a, b) => (b.id.startsWith('engines/') - a.id.startsWith('engines/')) || (b.modified ?? 0) - (a.modified ?? 0));
+  // The newest of engines/ first: usually the one in training.
+  const found = st.engines.filter((e) => e.source === 'found').sort((a, b) => (b.modified ?? 0) - (a.modified ?? 0));
   const first = found[0] ?? st.engines[0];
   const second = found[1] ?? st.engines.find((e) => e !== first) ?? first;
   const base = {
@@ -119,11 +120,13 @@ function defaultForm(last) {
   };
   if (!last) return base;
   const known = (id) => st.engines.some((e) => e.id === id);
+  const limits = { ...base.limits, ...(last.limits ?? {}) };
   return {
     ...base,
     ...last,
     engines: (last.engines ?? base.engines).map((e, i) => (known(e.id) ? { id: e.id, options: e.options ?? {} } : base.engines[i])),
-    limits: { ...base.limits, ...(last.limits ?? {}) },
+    limits,
+    limitsB: last.limitsB ? { ...limits, ...last.limitsB, kind: limits.kind } : null,
   };
 }
 
@@ -171,26 +174,27 @@ async function engineOptions(anchor, i) {
 
 const arenaDefault = (o) => (o.name === 'threads' ? 1 : o.name === 'hash_mb' ? 64 : o.default);
 
-function limitControls(l, onChange) {
-  const kind = h('select', {
+/** The fields of a limit, and with `onChange` the choice of its kind (B's own limit is of A's kind). */
+function limitControls(l, onChange = null) {
+  const kind = onChange && h('select', {
     onchange: (e) => {
       l.kind = e.target.value;
       onChange();
     },
   }, LIMITS.map(([k, label]) => h('option', { value: k, selected: k === l.kind }, label)));
-  const num = (key, unit, scale = 1, step = 1) => [
+  const num = (key, unit) => [
     h('input', {
-      type: 'number', min: 1, step, value: l[key] / scale,
+      type: 'number', min: 1, step: 1, value: l[key],
       onchange: (e) => {
-        l[key] = Math.max(scale === 1 ? 1 : 0, Math.round(Number(e.target.value) * scale));
+        l[key] = Math.max(1, Math.round(Number(e.target.value)));
       },
     }),
     h('span', { class: 'unit' }, unit),
   ];
-  const fields = l.kind === 'nodes' ? num('nodes', 'nodes a move')
-    : l.kind === 'depth' ? num('depth', 'plies a move')
-      : l.kind === 'time' ? num('timeMs', 'ms a move')
-        : [...num('baseMs', 's +', 1000, 'any'), ...num('incMs', 's a move', 1000, 'any')];
+  const fields = l.kind === 'nodes' ? num('nodes', 'nodes')
+    : l.kind === 'depth' ? num('depth', 'plies')
+      : l.kind === 'time' ? num('timeMs', 'ms')
+        : [clockFields(l.baseMs, l.incMs, USUAL_CLOCKS, (baseMs, incMs) => Object.assign(l, { baseMs, incMs }))];
   return [kind, ...fields];
 }
 
@@ -237,8 +241,12 @@ function renderSetup() {
     h('div', { class: 'form' },
       field('Engines', engineSelect(0), h('span', { class: 'vs' }, 'vs'), engineSelect(1)),
       field('Games', num('games', 1, 1000000), h('span', { class: 'unit' }, 'played'), num('concurrency', 1, 64, 70), h('span', { class: 'unit' }, 'at a time')),
-      field('Limit', ...limitControls(f.limits, renderSetup)),
-      f.limitsB ? field('Limit for B', ...limitControls(f.limitsB, renderSetup)) : null,
+      field('Limit', ...limitControls(f.limits, () => {
+        if (f.limitsB) f.limitsB.kind = f.limits.kind;
+        renderSetup();
+      })),
+      f.limits.kind === 'clock' ? h('div', { class: 'hint' }, 'For the whole game, and what every move adds. The engines divide it up themselves; one that runs out of time loses.') : null,
+      f.limitsB ? field('Limit for B', ...limitControls(f.limitsB)) : null,
       h('div', { class: 'hint' }, h('label', { class: 'check' }, h('input', {
         type: 'checkbox', checked: !!f.limitsB,
         onchange: (e) => {
@@ -287,9 +295,15 @@ function followMatch(snap) {
   render();
 }
 
+/** The games in progress, as the server sent them just now. */
+function setLive(games) {
+  const at = performance.now();
+  st.live = new Map(games.map((g) => [g.index, { ...g, at }]));
+}
+
 function setMatch(snap) {
   st.match = snap;
-  st.live = new Map((snap?.running ?? []).map((g) => [g.index, g]));
+  setLive(snap?.running ?? []);
   st.viewer = { index: null, positions: [], moves: [], ply: 0, evals: [], record: null, live: false };
   st.selected = null;
   st.follow = true;
@@ -478,7 +492,8 @@ function replay(v, start, rules, codes) {
 function fillLive(v, lg) {
   replay(v, Position.parse(START_JPS), lg.rules, lg.moves);
   v.evals = lg.evals;
-  v.clock = lg.clock;
+  v.clocks = lg.clocks;
+  v.since = lg.at - lg.thinkingMs; // when the side to move began to think
 }
 
 function fillRecord(v, record) {
@@ -488,7 +503,12 @@ function fillRecord(v, record) {
   v.record = record;
   v.result = record.result;
   const evals = [];
+  const { limits } = st.match.config;
+  const keys = sideKeys(v.index);
+  const base = (key) => (key === 'B' && limits.B ? limits.B : limits).baseMs;
+  v.clocks = limits.kind === 'clock' ? [[base(keys.red), base(keys.black)]] : null;
   for (const a of record.annotations ?? []) {
+    if (v.clocks && a.clock) v.clocks[a.after] = [a.clock.red_ms, a.clock.black_ms];
     if (!a.score || !a.after) continue;
     evals[a.after - 1] = a.visibility === 'black' ? 1 - a.score.ev : a.score.ev;
   }
@@ -513,6 +533,21 @@ function spark(v) {
       s('line', { x1: (v.ply / n) * 100, x2: (v.ply / n) * 100, y1: 0, y2: 40, class: 'now' })));
 }
 
+/** What each side had left at the move shown. In a game in progress the side to move's time runs. */
+function showClocks() {
+  const v = st.viewer;
+  const left = v.clocks?.[v.ply];
+  if (!left || !el.clocks) return;
+  const last = v.ply === v.positions.length - 1;
+  const turn = v.positions[v.ply].turn === RED ? 0 : 1;
+  [el.clocks.red, el.clocks.black].forEach((box, i) => {
+    const runs = v.live && last && i === turn;
+    const lost = !v.live && last && i === turn && v.result?.reason === 'time';
+    box.classList.toggle('on', runs);
+    box.textContent = formatClock(lost ? 0 : runs ? left[i] - (performance.now() - v.since) : left[i]);
+  });
+}
+
 function renderViewer() {
   const box = el.viewer;
   if (!box) return;
@@ -535,6 +570,7 @@ function renderViewer() {
   if (v.index === null || !v.positions.length) {
     fill(box, h('div', { class: 'empty' }, v.index === null ? 'Pick a game to see it here.' : 'Loading…'));
     board = null;
+    el.clocks = null;
     return;
   }
   const keys = sideKeys(v.index);
@@ -542,11 +578,11 @@ function renderViewer() {
   const pos = v.positions[v.ply];
   const last = v.moves[v.ply];
   const host = h('div', {});
+  el.clocks = v.clocks ? { red: h('span', { class: 'clock' }), black: h('span', { class: 'clock' }) } : null;
   const who = (side) => {
     const key = side === RED ? keys.red : keys.black;
-    const clock = v.live && v.clock ? (side === RED ? v.clock.red_ms : v.clock.black_ms) : null;
     return h('div', { class: 'who' }, h('span', { class: ['disc', side === RED ? 'red' : 'black'] }), h('span', { class: ['key', key] }, key), nameOf(m, key),
-      clock !== null ? h('span', { class: 'clock' }, formatMs(clock)) : null);
+      el.clocks?.[side === RED ? 'red' : 'black']);
   };
   const r = result?.outcome ? result : null;
   const go = (ply) => {
@@ -569,6 +605,7 @@ function renderViewer() {
     h('div', { class: 'foot' },
       !v.live ? h('button', { class: 'btn', onclick: () => openInGui(m.id, v.index + 1) }, icon('external'), 'Open in GUI') : null,
       !st.follow && st.live.size ? h('button', { class: 'btn ghost', onclick: () => { st.follow = true; renderViewer(); } }, 'Follow live') : null));
+  showClocks();
   board = new Board(host, { interactive: false });
   board.setOptions({ coords: 'none', animate: false });
   board.setPosition(pos, { lastMove: last ? { from: last.from, to: last.to } : null });
@@ -680,7 +717,7 @@ function onMessage(msg) {
     soon();
   } else if (msg.type === 'live') {
     if (st.match?.id !== msg.id) return;
-    st.live = new Map(msg.games.map((g) => [g.index, g]));
+    setLive(msg.games);
     const v = st.viewer;
     if (st.view === 'match') {
       if (st.follow || (v.live && st.live.has(v.index))) {
@@ -720,6 +757,7 @@ async function start() {
     toast(`The server did not answer: ${err.message}`, { error: true });
   }
   render();
+  setInterval(showClocks, 100);
   const socket = new Socket('/ws');
   socket.on('message', onMessage);
 }

@@ -1,4 +1,4 @@
-name: gui and arena
+name: gui, arena and bridge
 
 on:
   push:
@@ -6,6 +6,7 @@ on:
       - gui/**
       - arena/**
       - shared/**
+      - bridge/**
       - standard/conformance/**
       - standard/reference/**
       - package*.json
@@ -15,6 +16,7 @@ on:
       - gui/**
       - arena/**
       - shared/**
+      - bridge/**
       - standard/conformance/**
       - standard/reference/**
       - package*.json

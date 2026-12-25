@@ -11,7 +11,7 @@ import {
 import { parseMoveCode, formatMoveCode, decisionCode, UNKNOWN } from './moves.js';
 
 export const BASE_RULESET = 'jieqi';
-export const KNOWN_MODIFIERS = new Set(['open-capture', 'confined']);
+export const KNOWN_MODIFIERS = new Set(['open-capture']);
 export const MOVE_LIMIT = 120;
 
 export class GameError extends Error {
@@ -23,7 +23,7 @@ export class GameError extends Error {
   }
 }
 
-/** Parse a ruleset ID such as "jieqi", "jieqi+open-capture" or "jieqi+confined" (rule 11). */
+/** Parse a ruleset ID such as "jieqi" or "jieqi+open-capture" (rule 11). */
 export function parseRuleset(id = BASE_RULESET) {
   if (typeof id !== 'string') throw new GameError('ruleset ID must be a string');
   const [base, ...mods] = id.split('+');
@@ -52,8 +52,7 @@ export class Game {
   constructor(start = Position.start(), { rules = BASE_RULESET } = {}) {
     this.rules = parseRuleset(rules);
     this.start = start.clone();
-    this.start.confined = this.rules.modifiers.has('confined');
-    this.position = this.start.clone();
+    this.position = start.clone();
     this.history = [];
     this.result = null;
     // Positions since the last irreversible move (rule 9.2), oldest first.
@@ -167,7 +166,7 @@ export class Game {
       captured,
       capture: target !== 0,
       code: formatMoveCode({ from: m.from, to: m.to, reveal, captured }),
-      jiang: generalInDanger(pos.board, -side, pos.confined),
+      jiang: generalInDanger(pos.board, -side),
     };
     this.history.push(entry);
     if (moverDark || target !== 0) {
@@ -203,7 +202,7 @@ export class Game {
     this._forbidden = null;
     const pos = this.position;
     if (!hasLegalMove(pos)) {
-      const reason = generalInDanger(pos.board, pos.turn, pos.confined) ? 'kill' : 'trap';
+      const reason = generalInDanger(pos.board, pos.turn) ? 'kill' : 'trap';
       this.result = { outcome: winFor(-pos.turn), reason };
       return;
     }
@@ -268,7 +267,7 @@ export class Game {
       const keys = [...this._keys, key];
       const start = this._repetition(keys.length - 1, keys);
       const positions = [...this._stretch.slice(start), after];
-      const moves = [...stretchMoves.slice(start), { side, jiang: generalInDanger(after.board, -side, after.confined) }];
+      const moves = [...stretchMoves.slice(start), { side, jiang: generalInDanger(after.board, -side) }];
       const verdict = spanVerdict(positions, moves);
       if (verdict.offender === side) forbidden.set(m, verdict.offence);
     }
@@ -311,11 +310,11 @@ function onlyGenerals(board) {
 function attacks(pos, side, ignoreSafety = false) {
   const board = pos.board;
   const map = new Map();
-  for (const m of pseudoMoves(board, side, true, [], !!pos.confined)) {
+  for (const m of pseudoMoves(board, side, true)) {
     const f = m & 127;
     const t = m >> 7;
     const k = kindAt(board, f);
-    if (k === GENERAL || k === SOLDIER || (!ignoreSafety && !isSafe(board, side, m, !!pos.confined))) continue;
+    if (k === GENERAL || k === SOLDIER || (!ignoreSafety && !isSafe(board, side, m))) continue;
     if (!map.has(t)) map.set(t, []);
     map.get(t).push(f);
   }
@@ -327,38 +326,38 @@ const worthLess = (a, t) => (t === CHARIOT && (a === HORSE || a === CANNON || a 
   || ((t === HORSE || t === CANNON) && (a === ADVISOR || a === ELEPHANT));
 
 /** Can `side` legally capture from `from` on `to`? */
-function canCapture(board, side, from, to, confined) {
+function canCapture(board, side, from, to) {
   const m = from | (to << 7);
   const out = [];
-  pieceMoves(board, from, out, true, confined);
-  return out.includes(m) && isSafe(board, side, m, confined);
+  pieceMoves(board, from, out, true);
+  return out.includes(m) && isSafe(board, side, m);
 }
 
 /** Rule 9.5: does the attack by the piece on f threaten the piece on t? */
-function threatens(board, side, f, t, confined) {
+function threatens(board, side, f, t) {
   const a = kindAt(board, f);
   const target = Math.abs(board[t]);
   // An offer to exchange.
-  if (a === target && canCapture(board, -side, t, f, confined)) return false;
+  if (a === target && canCapture(board, -side, t, f)) return false;
   if (worthLess(a, target)) return true;
   // Unprotected: after the capture, the target's side has no legal move onto t.
   const b = Int8Array.from(board);
   b[t] = b[f];
   b[f] = 0;
-  return !pseudoMoves(b, -side, true, [], confined).some((m) => m >> 7 === t && isSafe(b, -side, m, confined));
+  return !pseudoMoves(b, -side, true).some((m) => m >> 7 === t && isSafe(b, -side, m));
 }
 
 /** Rule 9.5: is the move from P0 to P1, made by `side`, a chase? */
 export function isChase(p0, p1, side) {
   const after = attacks(p1, side);
   if (after.size === 0) return false;
-  const before = attacks(p0, side, generalInDanger(p0.board, side, !!p0.confined));
+  const before = attacks(p0, side, generalInDanger(p0.board, side));
   for (const [t, attackers] of after) {
     if (before.has(t)) continue;
     const tt = Math.abs(p1.board[t]);
     if (tt === DARK || tt === GENERAL) continue;
     if (tt === SOLDIER && onOwnSide(-side, t)) continue;
-    if (attackers.some((f) => threatens(p1.board, side, f, t, !!p1.confined))) return true;
+    if (attackers.some((f) => threatens(p1.board, side, f, t))) return true;
   }
   return false;
 }

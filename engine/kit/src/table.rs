@@ -2,8 +2,8 @@
 //! run inside one program; and the tally of a match.
 
 use jieqi_core::{
-    Game, Move, MoveCode, Outcome, Pool, Position, Reason, Record, RecordResult, Ruleset, Side,
-    View, draw_layout, seeded_layout,
+    Game, Layout, Move, MoveCode, Outcome, Pool, Position, Reason, Record, RecordResult, Ruleset,
+    Side, View, draw_layout, seeded_layout,
 };
 use serde_json::{Value, json};
 
@@ -23,10 +23,22 @@ impl Table {
     /// A game from the start with a layout drawn from `rng`, or from a seed.
     pub fn new(rng: &mut Rng, seed: Option<&str>) -> Table {
         let start = Position::start();
-        let layout = match seed {
-            Some(seed) => seeded_layout(&start, seed).expect("a non-empty seed"),
-            None => draw_layout(&start, &mut || (rng.next_u64() >> 32) as u32),
-        };
+        match seed {
+            Some(seed) => {
+                let layout = seeded_layout(&start, seed).expect("a non-empty seed");
+                Table::with_layout(start, layout)
+            }
+            None => Table::from_position(start, rng),
+        }
+    }
+
+    /// A game from any position, its dark pieces dealt anew from its pools, which both sides know.
+    pub fn from_position(start: Position, rng: &mut Rng) -> Table {
+        let layout = draw_layout(&start, &mut || (rng.next_u64() >> 32) as u32);
+        Table::with_layout(start, layout)
+    }
+
+    fn with_layout(start: Position, layout: Layout) -> Table {
         let arbiter = Game::with_layout(start.clone(), layout, Ruleset::JIEQI).expect("a layout");
         let views = [Game::new(start.clone(), Ruleset::JIEQI), Game::new(start, Ruleset::JIEQI)];
         Table { arbiter, views }

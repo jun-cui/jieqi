@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "core/crates/*", "engine/kit", "engine/jieqifish", "engine/jieqizero", "train/jieqifish/loader", "train/jieqizero/native"]
+members = ["core", "core/crates/*", "engine/kit", "engine/taida", "engine/profile-build", "train/taida/loader"]
 resolver = "3"
 
 [workspace.package]
@@ -13,10 +13,10 @@ repository = "https://github.com/jun-cui/jieqi"
 jieqi-board = { path = "core/crates/board", version = "0.1.0" }
 jieqi-core = { path = "core", version = "0.1.0", default-features = false }
 jieqi-engine-kit = { path = "engine/kit", version = "0.1.0" }
-jieqifish = { path = "engine/jieqifish", version = "0.2.0" }
 jieqi-game = { path = "core/crates/game", version = "0.1.0" }
 jieqi-record = { path = "core/crates/record", version = "0.1.0" }
 jieqi-shuffle = { path = "core/crates/shuffle", version = "0.1.0", default-features = false }
+taida = { path = "engine/taida", version = "0.2.0" }
 
 getrandom = "0.4"
 indexmap = { version = "2", features = ["serde"] }

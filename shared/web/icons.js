@@ -36,7 +36,6 @@ const PATHS = {
   info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.6v.2"/>',
   undo: '<path d="M9 14L4.5 9.5 9 5"/><path d="M4.5 9.5H15a5 5 0 010 10h-3"/>',
   restart: '<path d="M4.5 12a7.5 7.5 0 107.5-7.5H9"/><path d="M11.5 1.5L8.5 4.5l3 3"/>',
-  board: '<rect x="4" y="3.5" width="16" height="17" rx="1.5"/><path d="M4 12h16M12 3.5v6M12 14.5v6M9 3.5l6 4.5M15 3.5L9 8"/>',
   list: '<path d="M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.5M4.5 12h.5M4.5 17.5h.5"/>',
   trophy: '<path d="M8 4.5h8v5a4 4 0 01-8 0zM8 6.5H4.5a3 3 0 003.6 3.6M16 6.5h3.5a3 3 0 01-3.6 3.6M12 13.5v3M8.5 20h7M10 16.5h4v3.5h-4z"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',

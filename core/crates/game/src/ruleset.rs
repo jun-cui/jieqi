@@ -11,29 +11,18 @@ pub struct Ruleset {
     /// The `open-capture` modifier: the identity of a captured dark piece is shown to both
     /// players and to spectators.
     pub open_capture: bool,
-    /// The `confined` modifier: revealed Advisors stay in their palace and revealed Elephants on
-    /// their own side of the river, as in Xiangqi.
-    pub confined: bool,
 }
 
 impl Ruleset {
     /// `jieqi`, without modifiers.
-    pub const JIEQI: Ruleset = Ruleset { open_capture: false, confined: false };
+    pub const JIEQI: Ruleset = Ruleset { open_capture: false };
     /// `jieqi+open-capture`
-    pub const OPEN_CAPTURE: Ruleset = Ruleset { open_capture: true, confined: false };
-    /// `jieqi+confined`: from the Xiangqi setup, with every piece revealed, this is Xiangqi.
-    pub const CONFINED: Ruleset = Ruleset { open_capture: false, confined: true };
+    pub const OPEN_CAPTURE: Ruleset = Ruleset { open_capture: true };
 }
 
 impl fmt::Display for Ruleset {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let name = match (self.open_capture, self.confined) {
-            (false, false) => "jieqi",
-            (true, false) => "jieqi+open-capture",
-            (false, true) => "jieqi+confined",
-            (true, true) => "jieqi+open-capture+confined",
-        };
-        f.pad(name)
+        f.pad(if self.open_capture { "jieqi+open-capture" } else { "jieqi" })
     }
 }
 
@@ -62,7 +51,6 @@ impl FromStr for Ruleset {
         for modifier in parts {
             match modifier {
                 "open-capture" if !rules.open_capture => rules.open_capture = true,
-                "confined" if !rules.confined => rules.confined = true,
                 _ => return Err(RulesetError),
             }
         }
@@ -148,12 +136,9 @@ mod tests {
 
     #[test]
     fn rulesets_round_trip_and_unknown_ones_are_refused() {
-        let both = Ruleset { open_capture: true, confined: true };
-        for rules in [Ruleset::JIEQI, Ruleset::OPEN_CAPTURE, Ruleset::CONFINED, both] {
+        for rules in [Ruleset::JIEQI, Ruleset::OPEN_CAPTURE] {
             assert_eq!(rules.to_string().parse(), Ok(rules));
         }
-        assert_eq!("jieqi+confined+open-capture".parse(), Ok(both));
-        assert_eq!(both.to_string(), "jieqi+open-capture+confined");
         for text in [
             "",
             "Jieqi",
@@ -161,25 +146,12 @@ mod tests {
             "jieqi+",
             "jieqi+blitz",
             "jieqi+open-capture+open-capture",
-            "jieqi+confined+confined",
             "jieqi+open-capture+",
             "open-capture",
             "jieqi +open-capture",
         ] {
             assert_eq!(text.parse::<Ruleset>(), Err(RulesetError), "{text}");
         }
-    }
-
-    #[test]
-    fn a_confined_game_confines_its_board() {
-        let xiangqi = "rheagaehr/9/1c5c1/s1s1s1s1s/9/9/S1S1S1S1S/1C5C1/9/RHEAGAEHR r - - 0 1";
-        let start: crate::Position = xiangqi.parse().unwrap();
-        let game = crate::Game::new(start.clone(), Ruleset::CONFINED);
-        assert!(game.position().board().confined());
-        assert_eq!(game.legal_moves().len(), 44);
-        let free = crate::Game::new(start, Ruleset::JIEQI);
-        assert!(!free.position().board().confined());
-        assert_eq!(free.legal_moves().len(), 46);
     }
 
     #[test]

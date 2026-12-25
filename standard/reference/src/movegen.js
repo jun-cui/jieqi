@@ -21,12 +21,8 @@ export function kindAt(board, p) {
 
 const hostile = (a, b) => (a > 0 && b < 0) || (a < 0 && b > 0);
 
-/**
- * Append the pseudo-legal moves of the piece on p to `out`. With `confined` (the rule
- * modifier of that name), revealed Advisors stay in the palace and revealed Elephants on
- * their own side of the river.
- */
-export function pieceMoves(board, p, out, capturesOnly = false, confined = false) {
+/** Append the pseudo-legal moves of the piece on p to `out`. */
+export function pieceMoves(board, p, out, capturesOnly = false) {
   const v = board[p];
   const side = v > 0 ? 1 : -1;
   let t = v > 0 ? v : -v;
@@ -43,15 +39,13 @@ export function pieceMoves(board, p, out, capturesOnly = false, confined = false
       for (const to of ORTHO_STEPS[p]) if (inPalace(side, to)) add(to);
       break;
     case ADVISOR:
-      // rule 3.3: an Advisor-role dark piece stays in the palace; rule 4.2: a revealed one roams,
-      // unless it is confined (rule 11).
-      for (const to of DIAG_STEPS[p]) if ((!dark && !confined) || inPalace(side, to)) add(to);
+      // rule 3.3: an Advisor-role dark piece stays in the palace; rule 4.2: a revealed one roams.
+      for (const to of DIAG_STEPS[p]) if (!dark || inPalace(side, to)) add(to);
       break;
     case ELEPHANT:
-      // rule 4.3: a revealed Elephant may cross the river unless it is confined (rule 11);
-      // the eye must be empty.
+      // rule 4.3: a revealed Elephant may cross the river; the eye must be empty.
       for (const [to, eye] of ELEPHANT_STEPS[p]) {
-        if (board[eye] === 0 && ((!dark && !confined) || onOwnSide(side, to))) add(to);
+        if (board[eye] === 0 && (!dark || onOwnSide(side, to))) add(to);
       }
       break;
     case HORSE:
@@ -95,10 +89,10 @@ export function pieceMoves(board, p, out, capturesOnly = false, confined = false
 }
 
 /** All pseudo-legal moves of `side` (movement rules only, General safety ignored). */
-export function pseudoMoves(board, side, capturesOnly = false, out = [], confined = false) {
+export function pseudoMoves(board, side, capturesOnly = false, out = []) {
   for (let p = 0; p < 90; p++) {
     const v = board[p];
-    if (v !== 0 && (v > 0) === (side > 0)) pieceMoves(board, p, out, capturesOnly, confined);
+    if (v !== 0 && (v > 0) === (side > 0)) pieceMoves(board, p, out, capturesOnly);
   }
   return out;
 }
@@ -118,11 +112,9 @@ function findGeneral(board, side) {
 
 /**
  * True if side's General is under jiang (rule 6.1), counting facing Generals
- * (rule 6.2). Dark pieces threaten by role, with their classical limits. Under the
- * `confined` modifier (rule 11) no Advisor or Elephant can reach the other side's
- * palace, so none gives jiang.
+ * (rule 6.2). Dark pieces threaten by role, with their classical limits.
  */
-export function generalInDanger(board, side, confined = false) {
+export function generalInDanger(board, side) {
   const g = findGeneral(board, side);
   if (g < 0) return false;
   const by = -side;
@@ -152,11 +144,11 @@ export function generalInDanger(board, side, confined = false) {
   for (const [q, leg] of HORSE_ATTACKERS[g]) {
     if (isEnemy(board[q]) && kindAt(board, q) === HORSE && board[leg] === 0) return true;
   }
-  for (const q of confined ? [] : DIAG_STEPS[g]) {
+  for (const q of DIAG_STEPS[g]) {
     const w = board[q];
     if (isEnemy(w) && kindAt(board, q) === ADVISOR && (Math.abs(w) !== DARK || inPalace(by, g))) return true;
   }
-  for (const [q, eye] of confined ? [] : ELEPHANT_STEPS[g]) {
+  for (const [q, eye] of ELEPHANT_STEPS[g]) {
     const w = board[q];
     if (isEnemy(w) && kindAt(board, q) === ELEPHANT && board[eye] === 0 && (Math.abs(w) !== DARK || onOwnSide(by, g))) {
       return true;
@@ -179,31 +171,31 @@ export function generalInDanger(board, side, confined = false) {
 }
 
 /** True if the move does not leave the mover's General in danger (rule 6.3). */
-export function isSafe(board, side, m, confined = false) {
+export function isSafe(board, side, m) {
   const from = m & 127;
   const to = m >> 7;
   const moving = board[from];
   const target = board[to];
   board[to] = moving;
   board[from] = 0;
-  const ok = !generalInDanger(board, side, confined);
+  const ok = !generalInDanger(board, side);
   board[from] = moving;
   board[to] = target;
   return ok;
 }
 
-/** Legal moves for the side to move of a Position (confined if the position is). */
+/** Legal moves for the side to move of a Position. */
 export function legalMoves(pos, capturesOnly = false) {
   const side = pos.turn;
-  const pseudo = pseudoMoves(pos.board, side, capturesOnly, [], !!pos.confined);
-  return pseudo.filter((m) => isSafe(pos.board, side, m, !!pos.confined));
+  const pseudo = pseudoMoves(pos.board, side, capturesOnly);
+  return pseudo.filter((m) => isSafe(pos.board, side, m));
 }
 
 /** True if the side to move has at least one legal move. */
 export function hasLegalMove(pos) {
   const side = pos.turn;
-  const pseudo = pseudoMoves(pos.board, side, false, [], !!pos.confined);
-  for (const m of pseudo) if (isSafe(pos.board, side, m, !!pos.confined)) return true;
+  const pseudo = pseudoMoves(pos.board, side, false);
+  for (const m of pseudo) if (isSafe(pos.board, side, m)) return true;
   return false;
 }
 
@@ -212,6 +204,6 @@ export function isLegalMove(pos, m) {
   const v = pos.board[from];
   if (v === 0 || (v > 0) !== (pos.turn > 0)) return false;
   const out = [];
-  pieceMoves(pos.board, from, out, false, !!pos.confined);
-  return out.includes(m) && isSafe(pos.board, pos.turn, m, !!pos.confined);
+  pieceMoves(pos.board, from, out, false);
+  return out.includes(m) && isSafe(pos.board, pos.turn, m);
 }

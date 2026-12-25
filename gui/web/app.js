@@ -4,17 +4,19 @@
 import {
   Position, START_JPS, RED, BLACK, DARK, POOL_TYPES, sideIndex, sideName, parseMoveCode, randomLayout, letterPiece,
 } from 'jieqi-standard';
-import { h, fill, api, toast, menu, closePopover, popoverOpen } from '/shared/dom.js';
+import { h, fill, arrange, api, toast, menu, formatClock, closePopover, popoverOpen } from '/shared/dom.js';
 import { icon, engineSideIcon } from '/shared/icons.js';
 import { Board, glyph } from '/shared/board.js';
 import { Socket } from '/shared/socket.js';
 import { AnalysisTree } from './tree.js';
-import { XIANGQI_JPS, XIANGQI_RULES, poolOf, capturedPieces, sideLabel } from './jieqi.js';
-import { EngineSlot, MAX_SLOTS, limitsOf, redShare, formatEval } from './engines.js';
+import { poolOf, capturedPieces, sideLabel, SIDES } from './jieqi.js';
+import { bestMove, engineArrows } from './arrows.js';
+import { EngineSlot, MAX_SLOTS, limitsOf, timeLabel, redShare, formatEval } from './engines.js';
+import { GameClock, parseControl, timesAt } from './clock.js';
 import { renderMoves, renderInfo, resultText } from './panels.js';
 import { Editor } from './editor.js';
 import { pickOutcome } from './picker.js';
-import { openSettings, openEngines, openSave, chooseGame, openShortcuts } from './dialogs.js';
+import { openSettings, openEngines, openTime, openSave, chooseGame, openShortcuts } from './dialogs.js';
 import { sound } from './sound.js';
 import { placeWindow } from './window.js';
 
@@ -34,7 +36,9 @@ const DEFAULTS = {
   arrows: true,
   pools: true,
   slots: null,
+  // The engine's time: so much for each move, or, with the clock on, a game clock for both sides (clock.js).
   play: { kind: 'time', value: 1000 },
+  clock: { on: false, control: '600+5' },
   reveals: 'choose',
   batchMs: 1000,
   engineOptions: {},
@@ -49,7 +53,7 @@ const app = {
   socket: null,
   tree: null,
   board: null,
-  players: { red: false, black: false },
+  players: { red: false, black: false }, // whether an engine plays the side; slotFor(side) is the one
   analyzing: false,
   slots: [],
   tab: 'engine',
@@ -57,7 +61,9 @@ const app = {
   peek: false,
   flipped: false,
   editor: null,
-  thinking: null,
+  thinking: null, // an engine's turn: { node, side, slot, started (the search is on its way) }
+  asking: null, // whose move waits for its outcome to be chosen: 'You', or the engine's name
+  clock: new GameClock(DEFAULTS.clock.control),
   batch: null,
   autoplay: null,
   preview: null,
@@ -75,18 +81,21 @@ function build() {
   const button = (name, title, onclick, iconEl) => h('button', { class: 'icon-btn', title, 'aria-label': title, onclick }, iconEl ?? icon(name));
   const sep = () => h('span', { class: 'sep' });
   e.menu = button('menu', 'Menu', (ev) => openMenu(ev.currentTarget));
-  e.new = button('new', 'New game (N)', (ev) => newMenu(ev.currentTarget));
+  e.new = button('new', 'New game (N)', () => newGame());
   e.edit = button('edit', 'Edit the position (E)', () => toggleEdit());
   e.flip = button('flip', 'Flip the board (F)', () => flip());
-  e.red = button(null, 'Engine plays Red', () => togglePlayer('red'), engineSideIcon('red'));
-  e.black = button(null, 'Engine plays Black', () => togglePlayer('black'), engineSideIcon('black'));
+  e.red = button(null, 'Engine plays Red', () => setPlayer('red', !app.players.red), engineSideIcon('red'));
+  e.black = button(null, 'Engine plays Black', () => setPlayer('black', !app.players.black), engineSideIcon('black'));
+  e.time = button('clock', 'Time', (ev) => app.openTime(ev.currentTarget));
   e.analyze = button('search', 'Analyze (Space)', () => toggleAnalyze());
   e.now = button('zap', 'Move now (M)', () => moveNow());
   e.status = h('div', { class: 'status', role: 'status' });
-  const toolbar = h('header', { class: 'toolbar' }, e.menu, sep(), e.new, e.edit, e.flip, sep(), e.red, e.black, sep(), e.analyze, e.now, e.status);
+  const toolbar = h('header', { class: 'toolbar' }, e.menu, sep(), e.new, e.edit, e.flip, sep(), e.red, e.black, e.time, sep(), e.analyze, e.now, e.status);
 
   e.stripTop = h('div', { class: 'strip' });
   e.stripBottom = h('div', { class: 'strip' });
+  const clock = () => h('button', { class: 'clock', onclick: (ev) => app.openTime(ev.currentTarget) });
+  e.clocks = { red: clock(), black: clock() };
   e.pctTop = h('div', { class: 'pct-num' });
   e.pctBottom = h('div', { class: 'pct-num' });
   e.pct = h('div', { class: 'pct' }, e.pctTop, e.pctBottom);
@@ -121,6 +130,7 @@ function build() {
 
 function render(opts = {}) {
   applyTheme();
+  syncClock();
   renderBoard(opts);
   renderStrips();
   renderCaptures();
@@ -151,7 +161,8 @@ function renderBoard(opts = {}) {
   const node = app.tree.current;
   const game = node.game;
   const side = sideName(game.position.turn);
-  const canMove = !game.result && !app.thinking && !app.players[side] && !app.batch;
+  const result = resultAt(node);
+  const canMove = !result && !app.thinking && !app.players[side] && !app.batch;
   app.board.setPosition(game.position, {
     legal: canMove ? game.legalMoves() : [],
     lastMove: node.entry ? { from: node.entry.from, to: node.entry.to } : null,
@@ -159,21 +170,19 @@ function renderBoard(opts = {}) {
     peek: app.peek && node.layout ? node.layout : null,
   });
   renderArrows();
-  renderResult(game.result ? node : null);
+  renderResult(result ? node : null);
 }
 app.renderBoard = renderBoard;
 
+/** Whether `slot` has something to say about the position at `node`. */
+const speaksOf = (slot, node) => slot.out?.node === node && slot.out.mode !== 'batch';
+
+/** What the engines would play here, and over it the move being looked at. */
 function renderArrows() {
-  const arrows = [];
-  if (app.settings.arrows && !app.editor && (app.analyzing || app.thinking)) {
-    for (const slot of app.slots) {
-      if (slot.out?.node !== app.tree.current || slot.out.mode === 'batch') continue;
-      const b = slot.best();
-      // The first engine's arrow is the widest, so another engine's arrow for the same move shows inside it.
-      if (b) arrows.push({ from: b.from, to: b.to, color: slot.color, width: slot.index === 0 ? 9.5 : 5 });
-    }
-  }
-  if (app.preview) arrows.push({ ...app.preview, className: 'preview', width: 7 });
+  const shown = app.settings.arrows && !app.editor && (app.analyzing || app.thinking);
+  const slots = app.slots.filter((slot) => shown && speaksOf(slot, app.tree.current));
+  const arrows = engineArrows(slots.map((slot) => ({ color: slot.color, best: bestMove(slot.out) })));
+  if (app.preview) arrows.push({ ...app.preview, colors: ['preview'], width: 7 });
   app.board.setArrows(arrows);
 }
 
@@ -181,7 +190,7 @@ function renderResult(node) {
   app.els.banner?.remove();
   app.els.banner = null;
   if (!node || app.dismissedResult === node) return;
-  const r = resultText(node.game.result);
+  const r = resultText(resultAt(node));
   app.els.banner = h('div', {
     class: 'result-banner',
     title: 'Hide',
@@ -212,14 +221,14 @@ function renderStrip(el, side) {
   const node = app.tree.current;
   const view = app.displayView(node);
   const game = app.tree.viewGame(node, view);
-  const turn = node.game.position.turn === side && !node.game.result;
-  const engine = app.players[name] ? (app.slots[0]?.entry?.name ?? 'Engine') : null;
+  const turn = node.game.position.turn === side && !resultAt(node);
+  const engine = app.players[name] ? (slotFor(name)?.entry?.name ?? 'Engine') : null;
   fill(el,
     h('div', { class: 'who' },
       h('span', { class: ['disc', name] }),
       h('span', { class: 'name' }, sideLabel(side)),
       engine ? h('span', { class: 'engine-tag', title: 'The engine plays this side' }, engine) : null),
-    s.pools ? poolChips(game.position, side) : null);
+    s.pools ? poolChips(game.position, side) : null, app.els.clocks[name]);
   el.className = ['strip', turn && 'turn'].filter(Boolean).join(' ');
 }
 
@@ -236,7 +245,7 @@ function currentEval() {
   const node = app.tree.current;
   const result = node.game.result;
   if (result) return { ev: result.outcome === 'red-win' ? 1 : result.outcome === 'black-win' ? 0 : 0.5, kill: null };
-  const slot = app.slots[0];
+  const slot = mainSlot();
   if (slot?.out?.node === node) {
     const e = slot.evaluation();
     if (e) return e;
@@ -296,12 +305,16 @@ function renderCaptures() {
 function renderToolbar() {
   const e = app.els;
   const editing = !!app.editor;
-  e.red.classList.toggle('on', app.players.red);
-  e.black.classList.toggle('on', app.players.black);
+  for (const [side, label] of Object.entries(SIDES)) {
+    e[side].classList.toggle('on', app.players[side]);
+    e[side].title = `${slotFor(side)?.entry?.name ?? 'Engine'} plays ${label}`;
+  }
+  e.time.classList.toggle('on', app.settings.clock.on);
+  e.time.title = `Time: ${timeLabel(app.settings)}`;
   e.analyze.classList.toggle('on', app.analyzing);
   e.edit.classList.toggle('on', editing);
   for (const b of [e.red, e.black, e.analyze, e.now, e.flip]) b.disabled = editing && b !== e.flip;
-  e.now.disabled = editing || !app.slots[0]?.session || !!app.batch;
+  e.now.disabled = editing || !slotFor(sideName(app.tree.current.game.position.turn))?.session || !!app.batch;
   fill(e.play, icon(app.autoplay ? 'pause' : 'play'));
 }
 
@@ -317,17 +330,18 @@ function renderStatus() {
     return;
   }
   if (app.asking) {
-    fill(el, app.asking === 'You' ? 'Choose the outcome of your move' : ['Choose the outcome of ', h('b', {}, app.asking), '’s move']);
+    fill(el, app.asking === 'You' ? 'Choose the outcome of your move' : h('span', {}, 'Choose the outcome of ', h('b', {}, app.asking), '’s move'));
     return;
   }
   if (app.thinking) {
-    fill(el, h('span', { class: 'dot' }), h('b', {}, app.slots[0]?.entry?.name ?? 'The engine'), ' is thinking');
+    fill(el, h('span', { class: 'dot' }), h('b', {}, app.thinking.slot.entry?.name ?? 'The engine'), ' is thinking');
     return;
   }
   const node = app.tree.current;
   const game = node.game;
-  if (game.result) {
-    const r = resultText(game.result);
+  const result = resultAt(node);
+  if (result) {
+    const r = resultText(result);
     fill(el, h('b', {}, r.who), ` · ${r.why}`);
     return;
   }
@@ -358,8 +372,8 @@ function renderTab() {
   }, label)));
   if (app.tab === 'engine') {
     for (const slot of app.slots) slot.render();
-    fill(e.tabBody, app.slots.map((s) => s.el),
-      app.slots.length < MAX_SLOTS ? h('button', { class: 'btn ghost add-slot', onclick: () => addSlot() }, icon('plus'), 'Add an engine') : null);
+    e.addSlot ??= h('button', { class: 'btn ghost add-slot', onclick: () => addSlot() }, icon('plus'), 'Add an engine');
+    arrange(e.tabBody, app.slots.map((s) => s.el), app.slots.length < MAX_SLOTS ? e.addSlot : null);
   } else if (app.tab === 'moves') {
     const keep = e.tabBody.scrollTop;
     fill(e.tabBody, renderMoves(app));
@@ -403,12 +417,93 @@ app.setPeek = (on) => {
 };
 
 app.playerNames = () => {
-  const engine = app.slots[0]?.entry?.name;
   const any = app.players.red || app.players.black;
-  return {
-    red: any ? (app.players.red ? engine : 'Human') : undefined,
-    black: any ? (app.players.black ? engine : 'Human') : undefined,
-  };
+  const name = (side) => (app.players[side] ? slotFor(side)?.entry?.name : 'Human');
+  return any ? { red: name('red'), black: name('black') } : {};
+};
+
+// ================================================================== The clock
+
+/** Whether the game is played on the clock: it is in use, and the engine has a side. */
+const onTheClock = () => app.settings.clock.on && (app.players.red || app.players.black);
+
+/** How the game ended at `node`: by the rules, or, played on the clock, on time. */
+const resultAt = (node) => node.game.result ?? (onTheClock() ? app.clock.result(node) : null);
+
+let clockTimer = 0;
+
+/**
+ * Starts the clock or stops it. It runs at the end of the line, for the side to move: for the
+ * engine while it thinks, for you from the game's first move on. Going back in the game stops it,
+ * and so does everything that is not playing: choosing what a move revealed, editing, analyzing the game.
+ */
+function syncClock() {
+  const node = app.tree.current;
+  const thinks = app.players[sideName(node.game.position.turn)] ? app.thinking?.node === node && app.thinking.started : !!node.parent;
+  const runs = thinks && onTheClock() && !node.children.length && !resultAt(node) && !app.asking && !app.editor && !app.batch && !app.inactive;
+  if (runs) {
+    app.clock.start(node);
+    clockTimer ||= setInterval(tick, 100);
+  } else {
+    app.clock.stop();
+    clearInterval(clockTimer);
+    clockTimer = 0;
+  }
+  showClocks();
+}
+
+function tick() {
+  if (app.clock.expired) outOfTime();
+  else showClocks();
+}
+
+/** The side to move has run out of time and loses (rule 8.7). */
+function outOfTime() {
+  app.clock.stop();
+  cancelThinking();
+  render();
+  sound.play('end');
+  restartAnalysis();
+}
+
+/** What each side has left, over and under the board: on the clock, or as the record of the game says. */
+function showClocks() {
+  const node = app.tree.current;
+  const playing = onTheClock();
+  const left = playing ? app.clock.left(node) : timesAt(node);
+  const low = Math.min(60000, Math.max(10000, parseControl(app.clock.control).baseMs / 8));
+  for (const [side, label] of Object.entries(SIDES)) {
+    const el = app.els.clocks[side];
+    const ms = left?.[`${side}_ms`];
+    el.classList.toggle('hidden', !left);
+    el.classList.toggle('past', !playing);
+    el.classList.toggle('on', !!app.clock.running && sideName(node.game.position.turn) === side);
+    el.classList.toggle('low', playing && ms < low);
+    el.title = playing ? `${label}'s time left (${timeLabel(app.settings)})` : 'The time left, from the record of the game';
+    el.textContent = left ? formatClock(ms) : '';
+  }
+}
+
+app.openTime = (anchor) => openTime(app, anchor);
+
+app.timeChanged = () => {
+  renderToolbar();
+  for (const s of app.slots) s.render();
+};
+
+/** Changes the game clock: { on, control }. A new time control gives both sides its full time, from the position on the board. */
+app.setClock = (patch) => {
+  const clock = { ...app.settings.clock, ...patch };
+  if (clock.control !== app.clock.control) app.clock.setControl(clock.control);
+  app.saveSettings({ clock });
+  render();
+  maybeEngineMove();
+};
+
+app.restartClocks = () => {
+  app.clock.reset(app.tree.current);
+  render();
+  maybeEngineMove();
 };
 
 // ================================================================== Moves
@@ -421,9 +516,9 @@ function lineEnd(node) {
 
 function positionChanged(opts = {}) {
   closePopover();
+  app.asking = null;
   app.preview = null;
   render(opts);
-  restartAnalysis();
 }
 
 function goTo(node) {
@@ -434,6 +529,7 @@ function goTo(node) {
   const slide = node.parent === prev && node.entry ? { from: node.entry.from, to: node.entry.to } : null;
   if (slide) sound.play(node.entry.capture ? 'capture' : 'move');
   positionChanged({ slide });
+  restartAnalysis();
 }
 app.goTo = goTo;
 
@@ -449,6 +545,12 @@ async function userMove({ from, to, dropped }) {
  * dealt layout or is drawn with the pool odds.
  */
 async function playDecision(node, from, to, { slide = true, who = 'You' } = {}) {
+  // The time a move takes ends here, however long choosing its outcome takes.
+  app.clock.stop();
+  if (!node.game.result && resultAt(node)) {
+    outOfTime();
+    return null;
+  }
   const info = app.tree.outcomeInfo(node, from, to);
   let outcome = { reveal: 0, captured: 0 };
   if (info.reveal || info.capture) {
@@ -464,6 +566,7 @@ async function playDecision(node, from, to, { slide = true, who = 'You' } = {}) 
       renderStatus();
       if (!outcome || app.tree.current !== node) {
         renderBoard();
+        syncClock();
         return null;
       }
     }
@@ -478,13 +581,15 @@ function play(node, move, { slide = true } = {}) {
   } catch (err) {
     toast(err.message, { error: true });
     renderBoard();
+    syncClock();
     return null;
   }
+  if (onTheClock()) app.clock.press(node, child);
   app.tree.goTo(child);
   sound.play(child.entry.capture ? 'capture' : 'move');
   positionChanged({ slide: slide ? { from: move.from, to: move.to } : null });
   if (child.game.result) setTimeout(() => sound.play('end'), 220);
-  else maybeEngineMove();
+  runEngines();
   return child;
 }
 
@@ -493,6 +598,7 @@ app.deleteFrom = (node) => {
   cancelThinking();
   app.tree.remove(node);
   positionChanged();
+  restartAnalysis();
 };
 
 /** Play an engine line from the position it was found in, up to its move `index`. */
@@ -511,7 +617,9 @@ app.playLine = (out, codes, index) => {
     const move = { from: m.from, to: m.to, reveal: known ? 0 : m.reveal, captured: known ? 0 : m.captured };
     if (!known && info.capture && !info.capture.allowUnknown && move.captured < 0) break;
     try {
-      node = app.tree.play(node, move);
+      const child = app.tree.play(node, move);
+      if (onTheClock()) app.clock.press(node, child);
+      node = child;
     } catch {
       break;
     }
@@ -523,7 +631,7 @@ app.playLine = (out, codes, index) => {
   app.tree.goTo(node);
   sound.play(node.entry.capture ? 'capture' : 'move');
   positionChanged({ slide: single ? { from: node.entry.from, to: node.entry.to } : null });
-  if (!node.game.result) maybeEngineMove();
+  runEngines();
 };
 
 app.previewMove = (code) => {
@@ -541,6 +649,13 @@ app.previewMove = (code) => {
 
 // ================================================================== Engines
 
+/** The panel whose engine has `side`, whether it plays now or you do: the one it was given to, else the first. */
+const slotFor = (side) => app.slots.find((s) => s.sides.includes(side)) ?? app.slots[0];
+app.slotFor = slotFor;
+
+/** The panel whose evaluation stands beside the board: that of the engine on the move, else the first. */
+const mainSlot = () => app.thinking?.slot ?? app.slots[0];
+
 function initSlots() {
   let configs = app.settings.slots;
   if (!Array.isArray(configs) || !configs.length) configs = [{ engine: defaultEngine()?.id ?? null, lines: 1 }];
@@ -553,8 +668,9 @@ function initSlots() {
 }
 
 function defaultEngine() {
+  // A JEP engine of engines/, the newest; other engines that the bridge runs only if there is none.
   const found = app.engines.filter((e) => e.source === 'found')
-    .sort((a, b) => (b.id.startsWith('engines/') - a.id.startsWith('engines/')) || (b.modified ?? 0) - (a.modified ?? 0));
+    .sort((a, b) => ((a.protocol === 'uci') - (b.protocol === 'uci')) || (b.modified ?? 0) - (a.modified ?? 0));
   return found[0] ?? app.engines.find((e) => e.id === 'baseline') ?? null;
 }
 
@@ -578,6 +694,12 @@ function shareThreads() {
 app.shareThreads = shareThreads;
 
 app.removeSlot = (slot) => {
+  // The sides this engine was playing are yours again.
+  for (const side of Object.keys(SIDES)) {
+    if (slotFor(side) !== slot) continue;
+    callOff(side);
+    app.players[side] = false;
+  }
   slot.close();
   app.slots.splice(app.slots.indexOf(slot), 1);
   app.slots.forEach((s, i) => {
@@ -585,8 +707,7 @@ app.removeSlot = (slot) => {
   });
   app.saveSlots();
   shareThreads();
-  renderTab();
-  renderArrows();
+  render();
 };
 
 app.saveSlots = () => app.saveSettings({ slots: app.slots.map((s) => s.config()) });
@@ -603,14 +724,13 @@ app.setEngineOption = (id, name, value) => {
 app.onSlotChange = (slot) => {
   renderToolbar();
   renderStrips();
-  if (slot.session && !app.thinking) restartAnalysis();
-  if (slot.index === 0 && slot.session) maybeEngineMove();
+  if (slot.session) runEngines();
 };
 
 let movesTabTimer = 0;
 app.onSlotUpdate = (slot) => {
   renderArrows();
-  if (slot.index === 0) {
+  if (slot === mainSlot()) {
     renderEvalBar();
     if (app.tab === 'moves' && !movesTabTimer) {
       movesTabTimer = setTimeout(() => {
@@ -698,28 +818,35 @@ async function watchSlot(slot) {
     slot.seen = stamp;
     return;
   }
-  if ((app.thinking || app.batch) && slot.index === 0) return;
+  if (slot === busySlot()) return;
   slot.seen = null;
   await slot.restart(build ? `new build (${new Date(now.program.modified).toLocaleTimeString()})` : `now ${now.network.description}`);
 }
 
+/** The engine that has the processor to itself: the one thinking about its move, or going through the game. */
+const busySlot = () => app.thinking?.slot ?? (app.batch ? app.slots[0] : null);
+
 function restartAnalysis(force = false) {
   const node = app.tree.current;
   const view = app.viewFor(node);
-  app.slots.forEach((slot, i) => {
-    if (app.batch || app.thinking) {
-      if (i > 0) slot.stop();
-      return;
-    }
-    if (app.analyzing && !app.editor && !node.game.result) {
+  const busy = busySlot();
+  for (const slot of app.slots) {
+    if (slot === busy) continue;
+    if (app.analyzing && !busy && !app.editor && !node.game.result) {
       if (force) slot.out = null;
       slot.analyze(app.tree, node, view);
     } else slot.stop();
-  });
+  }
   renderArrows();
   renderEvalBar();
 }
 app.restartAnalysis = restartAnalysis;
+
+/** What the engines have to do here: the one on the move thinks about it, or else all analyze if that is on. */
+function runEngines() {
+  maybeEngineMove();
+  restartAnalysis();
+}
 
 function toggleAnalyze() {
   if (app.editor) return;
@@ -728,32 +855,60 @@ function toggleAnalyze() {
   render();
 }
 
-function togglePlayer(side) {
-  if (app.editor) return;
-  app.players[side] = !app.players[side];
-  if (!app.players[side] && app.thinking?.side === side) cancelThinking();
-  render();
-  maybeEngineMove();
+/** Whoever had `side` is not to move any more: its search ends, or its move that waits for an outcome is dropped. */
+function callOff(side) {
+  if (app.thinking?.side === side) cancelThinking();
+  if (app.asking && sideName(app.tree.current.game.position.turn) === side) {
+    app.asking = null;
+    closePopover();
+  }
 }
+
+/** `side` is played by its engine, or by you. */
+function setPlayer(side, on) {
+  if (app.editor) return;
+  callOff(side);
+  app.players[side] = on;
+  render();
+  runEngines();
+}
+
+/** The engine of `slot` plays `side` from now on, instead of you or another engine; if it does already, you do. */
+app.takeSide = (slot, side) => {
+  const plays = app.players[side] && slotFor(side) === slot;
+  if (!plays) {
+    for (const s of app.slots) s.sides = s.sides.filter((x) => x !== side);
+    slot.sides.push(side);
+    app.saveSlots();
+  }
+  setPlayer(side, !plays);
+};
 
 function maybeEngineMove() {
   const node = app.tree.current;
   const side = sideName(node.game.position.turn);
-  if (!app.players[side] || node.game.result || app.editor || app.batch || app.thinking) return;
-  if (!app.slots[0]?.session || app.slots[0].session.state === 'starting') return;
+  if (!app.players[side] || resultAt(node) || app.editor || app.batch || app.thinking || app.asking) return;
+  const { session } = slotFor(side);
+  if (!session || session.state === 'starting') return;
   engineMove(node, side);
 }
 
-async function engineMove(node, side, { limits = limitsOf(app.settings.play) } = {}) {
-  const slot = app.slots[0];
-  app.thinking = { node, side };
-  for (const s of app.slots.slice(1)) s.stop();
+async function engineMove(node, side, { limits = limitsOf(app.settings) } = {}) {
+  const slot = slotFor(side);
+  const thinking = { node, side, slot, started: false };
+  app.thinking = thinking;
+  const clock = onTheClock() ? () => {
+    thinking.started = true;
+    syncClock();
+    return app.clock.message(node);
+  } : null;
+  for (const s of app.slots) if (s !== slot) s.stop();
   render();
   let msg;
   try {
-    msg = await slot.play(app.tree, node, side, limits);
+    msg = await slot.play(app.tree, node, side, { limits, clock });
   } catch (err) {
-    if (app.thinking?.node === node) {
+    if (app.thinking === thinking) {
       app.thinking = null;
       render();
       restartAnalysis();
@@ -761,7 +916,8 @@ async function engineMove(node, side, { limits = limitsOf(app.settings.play) } =
     if (!/superseded|stopped|closed/.test(err.message)) toast(err.message, { error: true });
     return;
   }
-  if (app.thinking?.node !== node) return;
+  // Called off: what a stopped search still answers is not played, even if this side is on the move again.
+  if (app.thinking !== thinking) return;
   app.thinking = null;
   if (app.tree.current !== node) {
     render();
@@ -789,35 +945,36 @@ async function engineMove(node, side, { limits = limitsOf(app.settings.play) } =
 }
 
 function cancelThinking() {
-  if (!app.thinking) return;
+  const slot = app.thinking?.slot;
   app.thinking = null;
-  app.slots[0]?.stop();
+  slot?.stop();
 }
 
 /**
- * Move now: the best move any engine has found for this position so far is played at once. If
- * none has reported yet, the search running (or about to run) is told to answer immediately;
- * with nothing running, a short search decides.
+ * Move now: the engine on the move plays the best move it has found so far, or is told to answer
+ * at once if it has not reported any. When it is your move, the best move of the side's engine is
+ * played, or that of any other that has one; with none, a short search decides.
  */
 function moveNow() {
-  if (app.editor || app.batch) return;
+  if (app.editor || app.batch || app.asking) return;
   const node = app.tree.current;
-  const slot = app.slots[0];
-  if (node.game.result || !slot?.session) {
-    if (!slot?.session) toast('Choose an engine in the first engine panel', { error: true });
+  const side = sideName(node.game.position.turn);
+  const slot = slotFor(side);
+  if (resultAt(node)) return;
+  if (!slot?.session) {
+    toast(`Choose an engine for ${SIDES[side]} first`, { error: true });
     return;
   }
-  const known = app.slots.map((s) => (s.out?.node === node && s.out.mode !== 'batch' ? s.best() : null)).find(Boolean);
-  if (known) {
-    if (app.thinking?.node === node) cancelThinking();
-    playDecision(node, known.from, known.to, { who: slot.entry?.name ?? 'The engine' });
+  const { thinking } = app;
+  for (const s of thinking ? [thinking.slot] : [slot, ...app.slots]) {
+    const best = speaksOf(s, node) && bestMove(s.out);
+    if (!best) continue;
+    cancelThinking();
+    playDecision(node, best.from, best.to, { who: s.entry?.name ?? 'The engine' });
     return;
   }
-  if (app.thinking) {
-    slot.session.moveNow();
-    return;
-  }
-  engineMove(node, sideName(node.game.position.turn), { limits: { time_ms: 300 } });
+  if (thinking) thinking.slot.session.moveNow();
+  else engineMove(node, side, { limits: { time_ms: 300 } });
 }
 
 // ================================================================== Analyze game
@@ -864,16 +1021,15 @@ function stopBatch() {
 
 // ================================================================== Games, files
 
-function newGame(kind = 'jieqi') {
+function newGame() {
   if (app.editor) app.editor = null;
   stopBatch();
   cancelThinking();
-  setTree(freshTree(kind));
+  setTree(freshTree());
 }
 
-/** A game from the start: Xiangqi, or Jieqi, dealt at random when reveals are random. */
-function freshTree(kind = 'jieqi') {
-  if (kind === 'xiangqi') return AnalysisTree.fromJPS(XIANGQI_JPS, XIANGQI_RULES);
+/** A game from the start, dealt at random when reveals are random. */
+function freshTree() {
   if (app.settings.reveals === 'random') return new AnalysisTree({ start: dealt(Position.parse(START_JPS)) });
   return AnalysisTree.fromJPS(START_JPS);
 }
@@ -900,7 +1056,7 @@ function setTree(tree) {
   if (app.view === 'arbiter' && !tree.hasLayout) app.view = 'side';
   for (const s of app.slots) s.out = null;
   positionChanged();
-  maybeEngineMove();
+  runEngines();
 }
 
 function toggleEdit() {
@@ -923,7 +1079,6 @@ app.endEdit = (editor) => {
     let tree;
     try {
       let pos = editor.pos.clone();
-      pos.confined = false;
       if (editor.deal && pos.board.some((v) => Math.abs(v) === DARK)) pos = dealt(pos);
       tree = new AnalysisTree({ start: pos, rules: editor.rules });
     } catch (err) {
@@ -1050,15 +1205,6 @@ function openMenu(anchor) {
   ]);
 }
 
-function newMenu(anchor) {
-  menu(anchor, [
-    { label: 'New game', icon: icon('new'), onClick: () => newGame('jieqi') },
-    { label: 'New Xiangqi game', icon: icon('board'), onClick: () => newGame('xiangqi') },
-    'sep',
-    { label: 'Edit position…', icon: icon('edit'), sub: 'E', onClick: startEdit },
-  ]);
-}
-
 // ================================================================== Settings
 
 let pendingSettings = {};
@@ -1119,7 +1265,7 @@ function bindKeys() {
       case ' ': e.preventDefault(); toggleAnalyze(); break;
       case 'f': case 'F': flip(); break;
       case 'e': case 'E': toggleEdit(); break;
-      case 'n': case 'N': newMenu(app.els.new); break;
+      case 'n': case 'N': newGame(); break;
       case 'm': case 'M': moveNow(); break;
       case 'Delete': if (node.parent) app.deleteFrom(node); break;
       case 'Escape': stopBatch(); stopAutoplay(); break;
@@ -1174,6 +1320,7 @@ function goInactive() {
   cancelThinking();
   app.analyzing = false;
   for (const s of app.slots) s.close();
+  syncClock();
   closePopover();
   document.body.append(h('div', { class: 'inactive' }, h('div', { class: 'inactive-box' },
     h('b', {}, 'Jieqi is open in another window'),
@@ -1197,7 +1344,9 @@ async function start() {
   } catch (err) {
     toast(`The server did not answer: ${err.message}`, { error: true });
   }
-  app.settings = { ...DEFAULTS, ...saved, play: { ...DEFAULTS.play, ...(saved.play ?? {}) } };
+  app.settings = { ...DEFAULTS, ...saved, play: { ...DEFAULTS.play, ...(saved.play ?? {}) }, clock: { ...DEFAULTS.clock, ...(saved.clock ?? {}) } };
+  if (!parseControl(app.settings.clock.control)) app.settings.clock.control = DEFAULTS.clock.control;
+  app.clock.setControl(app.settings.clock.control);
   placeWindow(app.settings.window, (place) => app.saveSettings({ window: place }));
   app.tree = freshTree();
   bindKeys();

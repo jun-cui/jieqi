@@ -10,12 +10,16 @@ A match keeps running when its window is closed; run `arena.cmd` again to see it
 
 ## A match
 
-- **Engines.** Any two from the engine list (`engines/<folder>/`, the development build, the baseline, or engines added in the GUI). Threads default to 1 and hash to 64 MiB, since games run side by side; every option an engine offers can be set. Jieqifish runs from a copy of its build, with the network beside it, so a new build can be installed or compiled during a match, which keeps the build it started with.
-- **Limit.** Nodes, depth or time per move, or a clock with increment. B can be given a limit of its own.
+- **Engines.** Any two from the engine list (`engines/<folder>/`, the baseline, or engines added in the GUI), the other Jieqi engines among them through the [bridge](../bridge). Threads default to 1 and hash to 64 MiB, since games run side by side; every option an engine offers can be set. Taida runs from a copy of its build, with the network beside it, so a new build can be installed or compiled during a match, which keeps the build it started with.
+- **Limit.** Nodes, depth or time a move, or a game clock: a total for each side and an increment for every move, as in a real game. The engines divide it up themselves, and one that runs out of time loses. B can be given a limit of its own, of the same kind.
 - **Openings.** *Paired*: every layout is played twice with the colors swapped, which takes most of the luck of the shuffle out of the result; a seed makes the layouts repeatable. *Random*: a fresh secret layout every game.
 - **Stop early.** An SPRT of Elo0 against Elo1 (α = β = 0.05) ends the match as soon as it decides.
 
-While it runs: the score, Elo with its 95% interval (from the pairs when the openings are paired), the likelihood of superiority, the pairs by points, the SPRT, each engine's depth, nodes and time per move, how the games ended, and every game, the ones in progress live. Pick one to see it on the board, or open it in the GUI.
+While it runs: the score, Elo with its 95% interval (from the pairs when the openings are paired), the likelihood of superiority, the pairs by points, the SPRT, each engine's depth, nodes and time per move, how the games ended, and every game, the ones in progress live. Pick one to see it on the board, with both clocks if it is played with them, or open it in the GUI.
+
+## Against the other engines
+
+AB-JChess, jqe and the engines of Pikafish's Jieqi branches play through the bridge, and the arena is their arbiter as it is for any engine: each is told only its own view, and a move that rule 9.8 forbids is ruled out before it searches rather than forfeited after, since none of them plays rule 9. Give both sides the same threads and limit them by time or by a clock: nodes and depth mean something different to every engine. Two of their own rules differ from the standard's, and games are played under the standard's: jqe and AB-JChess draw after 80 moves without a capture where rule 8.3 says 120, and the Pikafish engines have no such limit.
 
 ## As the arbiter
 

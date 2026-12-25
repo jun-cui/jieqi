@@ -1,0 +1,20 @@
+[package]
+name = "taida-loader"
+description = "Reads Taida's self-play records into training batches for its Python trainer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jieqi-core.workspace = true
+jieqi-engine-kit.workspace = true
+taida.workspace = true
+
+[lints]
+workspace = true

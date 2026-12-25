@@ -15,7 +15,7 @@ use crate::board::Board;
 use crate::moves::{Move, MoveList};
 use crate::piece::{PieceType, Side};
 use crate::point::Point;
-use crate::safety::Safety;
+use crate::safety::{JiangPoints, Safety};
 
 /// Which legal moves [`Board::generate`] produces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,6 +166,20 @@ impl Board {
         self.emit(list, wanted);
     }
 
+    /// Adds the legal moves to `list` that capture nothing and give jiang, as far as
+    /// [`Board::gives_jiang`] knows; `points` are those of this position.
+    #[inline]
+    pub fn generate_quiet_jiang(&self, points: &JiangPoints, list: &mut MoveList) {
+        let wanted = points.targets(self.side(self.turn())).minus(self.occupied());
+        let mut quiet = MoveList::new();
+        self.emit(&mut quiet, wanted);
+        for &mv in &quiet {
+            if self.gives_jiang(mv, points) {
+                list.push(mv);
+            }
+        }
+    }
+
     /// Every legal move.
     #[inline]
     pub fn legal_moves(&self) -> MoveList {
@@ -220,6 +234,22 @@ impl Board {
         attacks.minus(self.side(side))
     }
 
+    /// The points on which some piece of `side` could capture under the movement rules (3 to 5):
+    /// those for which [`Board::attackers`] finds a piece of `side`.
+    #[inline]
+    pub fn attacked_by(&self, side: Side) -> Bitboard {
+        let occupied = self.occupied();
+        let movers = |piece_type| self.side(side) & self.movers(piece_type);
+        let mut attacked = general_attacks(self.general(side));
+        movers(PieceType::Chariot).for_each(|from| attacked |= chariot_attacks(from, occupied));
+        movers(PieceType::Cannon).for_each(|from| attacked |= cannon_attacks(from, occupied));
+        movers(PieceType::Horse).for_each(|from| attacked |= horse_attacks(from, occupied));
+        let near =
+            movers(PieceType::Elephant) | movers(PieceType::Advisor) | movers(PieceType::Soldier);
+        near.for_each(|from| attacked |= self.reach(from, side, occupied));
+        attacked
+    }
+
     /// Emits the legal moves that end on a point of `wanted`.
     #[inline(always)]
     fn emit<S: Sink>(&self, sink: &mut S, wanted: Bitboard) {
@@ -262,20 +292,14 @@ impl Board {
         free(PieceType::Horse).for_each(|from| {
             sink.take_all(from, horse_attacks(from, occupied) & open);
         });
-        // Under the `confined` modifier revealed Elephants stay on their own side of the river
-        // and revealed Advisors in their palace (dark ones always do, rule 3.3).
-        let (home, own_palace) = if self.confined() {
-            (far_side(us.opponent()), palace(us))
-        } else {
-            (Bitboard::FULL, Bitboard::FULL)
-        };
         free(PieceType::Elephant).for_each(|from| {
-            sink.take_all(from, elephant_attacks(from, occupied) & home & open);
+            sink.take_all(from, elephant_attacks(from, occupied) & open);
         });
         let advisors = free(PieceType::Advisor);
         advisors.minus(self.dark()).for_each(|from| {
-            sink.take_all(from, advisor_attacks(from) & own_palace & open);
+            sink.take_all(from, advisor_attacks(from) & open);
         });
+        // In the Advisor role, a dark piece is confined to the palace (rule 3.3).
         (advisors & self.dark()).for_each(|from| {
             sink.take_all(from, advisor_attacks(from) & palace(us) & open);
         });
@@ -401,15 +425,9 @@ impl Board {
                 chariot_attacks(from, occupied).minus(occupied) | captures
             }
             Some(PieceType::Horse) => horse_attacks(from, occupied),
-            Some(PieceType::Elephant) if self.confined() => {
-                elephant_attacks(from, occupied) & far_side(us.opponent())
-            }
             Some(PieceType::Elephant) => elephant_attacks(from, occupied),
-            // In the Advisor role, a dark piece is confined to the palace (rule 3.3), and under
-            // the `confined` modifier a revealed one too.
-            Some(PieceType::Advisor) if code.is_dark() || self.confined() => {
-                advisor_attacks(from) & palace(us)
-            }
+            // In the Advisor role, a dark piece is confined to the palace (rule 3.3).
+            Some(PieceType::Advisor) if code.is_dark() => advisor_attacks(from) & palace(us),
             Some(PieceType::Advisor) => advisor_attacks(from),
             Some(PieceType::Soldier) => soldier_attacks(us, from),
             Some(PieceType::General) | None => Bitboard::EMPTY,

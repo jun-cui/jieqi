@@ -190,12 +190,8 @@ def write(run_dir: Path, engine: str, state: dict, ratings: dict, anchors: list,
         if vs:
             n = vs["wins"] + vs["draws"] + vs["losses"]
             vs_text = f'{vs["wins"]}-{vs["draws"]}-{vs["losses"]} ({100 * (vs["wins"] + 0.5 * vs["draws"]) / max(1, n):.1f}%)'
-        # Jieqifish's validation loss is its result's, JieqiZero's its value's; the engine's
-        # disagreement with the trainer, in Jieqifish's logits or in JieqiZero's policy.
-        validation = info.get("validation") or {}
-        val = validation.get("result_loss", validation.get("value"))
-        verify = info.get("verify") or {}
-        ver = verify.get("mean_logit_error", verify.get("policy_mean_error"))
+        val = (info.get("validation") or {}).get("result_loss")
+        ver = (info.get("verify") or {}).get("mean_logit_error")
         rows.append(
             "<tr>"
             f"<td>{int(g)}</td>"

@@ -46,19 +46,28 @@ pub struct Clock {
     pub left_ms: [u64; 2],
     /// Increments for Red and Black.
     pub inc_ms: [u64; 2],
+    /// How many moves the side to move still has to make with the time it has left, when more
+    /// time comes after them.
+    pub moves_to_go: Option<u32>,
 }
 
 impl Limits {
     /// Sets the time limits for a move by `side` with this clock: a share of the time left that
-    /// grows with the increment, and a hard limit that keeps a reserve.
+    /// grows with the increment, and a hard limit that keeps a reserve. The next move's limits
+    /// come from what is left then, so in a long game the moves get faster but the time lasts.
     #[must_use]
     pub fn with_clock(mut self, clock: Clock, side: Side, overhead_ms: u64) -> Limits {
         let left = clock.left_ms[side.index()];
         let inc = clock.inc_ms[side.index()];
-        let usable = left.saturating_sub(overhead_ms);
-        // Games are long: assume about 35 more own moves, fewer as the clock runs down.
-        let share = usable / 35 + inc * 3 / 4;
-        let hard = (share * 4).min(usable * 2 / 5).max(1);
+        // As if 25 more moves had to be made with what is left, or as many as really have to be.
+        let moves = clock.moves_to_go.map_or(25, |n| u64::from(n).clamp(1, 25));
+        // Where the increment does not make up for it, those moves lose the overhead too.
+        let lost = overhead_ms.saturating_sub(inc) * moves;
+        let usable = left.saturating_sub(overhead_ms + lost.min(left / 2));
+        let share = usable / moves + inc * 3 / 4;
+        // A reserve for the moves after this one, a small one if new time comes before them.
+        let most = if moves == 1 { usable * 4 / 5 } else { usable * 2 / 5 };
+        let hard = (share * 6).min(most).max(1);
         let soft = (share * 3 / 5).min(hard).max(1);
         self.soft_ms = Some(soft);
         self.hard_ms = Some(hard);
@@ -143,4 +152,56 @@ pub struct Report {
     pub line: Vec<Move>,
     /// The best moves, best first, when the host asked for candidates.
     pub candidates: Vec<Candidate>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The soft and the hard limit of Red's move with this clock.
+    fn limits(left: u64, inc: u64, moves_to_go: Option<u32>) -> (u64, u64) {
+        let clock = Clock { left_ms: [left, 1], inc_ms: [inc, 0], moves_to_go };
+        let limits = Limits::default().with_clock(clock, Side::Red, 30);
+        assert!(!limits.fixed_time);
+        (limits.soft_ms.unwrap(), limits.hard_ms.unwrap())
+    }
+
+    #[test]
+    fn a_move_leaves_time_for_the_next() {
+        for left in [0, 1, 30, 31, 100, 1_000, 60_000, 36_000_000] {
+            for inc in [0, 10, 1_000, 60_000] {
+                for moves_to_go in [None, Some(1), Some(2), Some(40)] {
+                    let (soft, hard) = limits(left, inc, moves_to_go);
+                    let most = if moves_to_go == Some(1) { left * 4 / 5 } else { left * 2 / 5 };
+                    assert!(1 <= soft && soft <= hard, "{soft} and {hard} of {left}");
+                    assert!(hard <= most.saturating_sub(12).max(1), "{hard} of {left}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_time_lasts_for_a_long_game() {
+        // Moves that go on for twice as long as they should and lose another 5 ms on the way.
+        for (base, inc) in [(60_000, 0), (10_000, 0), (10_000, 100), (1_000, 10)] {
+            let mut left = base;
+            for made in 0..150 {
+                let (soft, hard) = limits(left, inc, None);
+                let took = (2 * soft).min(hard) + 5;
+                assert!(took <= left, "out of time after {made} moves of {base}+{inc}");
+                left += inc;
+                left -= took;
+            }
+        }
+    }
+
+    #[test]
+    fn the_moves_before_new_time_share_what_is_left() {
+        let soft = |n| limits(10_000, 0, Some(n)).0;
+        assert!(soft(1) > soft(2) && soft(2) > soft(10) && soft(10) > soft(30));
+        assert!(soft(5) > limits(10_000, 0, None).0);
+        // The more is left and the larger the increment, the longer a move takes.
+        assert!(limits(20_000, 0, None).0 > limits(10_000, 0, None).0);
+        assert!(limits(10_000, 500, None).0 > limits(10_000, 0, None).0);
+    }
 }

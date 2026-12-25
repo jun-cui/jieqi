@@ -7,7 +7,8 @@
     "standard/reference",
     "shared",
     "gui",
-    "arena"
+    "arena",
+    "bridge"
   ],
   "engines": {
     "node": ">=22.12"
@@ -19,7 +20,7 @@
     "check": "npm run check:standard && npm run check:core && npm run check:apps && npm run check:docs",
     "check:standard": "npm run check -w jieqi-standard",
     "check:core": "cargo fmt --all --check && cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo test --workspace --all-features",
-    "check:apps": "npm test -w jieqi-shared && npm test -w jieqi-gui && npm test -w jieqi-arena",
+    "check:apps": "npm test -w jieqi-shared && npm test -w jieqi-gui && npm test -w jieqi-arena && npm test -w jieqi-bridge",
     "check:docs": "node standard/reference/scripts/check-docs.js ."
   }
 }

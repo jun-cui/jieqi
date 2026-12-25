@@ -1,15 +1,16 @@
 # jieqi
 
-Everything for playing and analyzing Jieqi (揭棋) by computer: a standard, a rules library, the engines Jieqifish and JieqiZero, a GUI and an arena. All of it is written for Jieqi itself. None of it is a fork of a chess or Xiangqi program.
+Everything for playing and analyzing Jieqi (揭棋) by computer: a standard, a rules library, the engine Taida, a GUI and an arena. All of it is written for Jieqi itself. None of it is a fork of a chess or Xiangqi program.
 
 | Module | Contents | Written in |
 |---|---|---|
 | [`standard`](standard) | jieqi-standard: the rules, the glossary, the formats for positions, moves and game records, shuffles, the engine protocol (JEP), test vectors and a reference implementation | Markdown, JavaScript |
 | [`core`](core) | jieqi-core: bitboards and strictly legal move generation, positions, games, shuffles and records | Rust |
-| [`engine`](engine) | Jieqifish: alpha-beta search with exact chance nodes for every reveal and an efficiently updatable neural network; JieqiZero: Monte Carlo tree search with exact chance nodes and a transformer; the kit every engine shares (the engine protocol, limits, matches) | Rust |
-| [`train`](train) | Training the engines' networks by self-play alone, from zero, with a strength chart | Python, Rust |
+| [`engine`](engine) | Taida: alpha-beta search with exact chance nodes for every reveal and an efficiently updatable neural network; the kit it is built on (the engine protocol and UCI, limits, matches) | Rust |
+| [`train`](train) | Training the engine's network by self-play alone, from zero, with a strength chart | Python, Rust |
 | [`gui`](gui) | Jieqi GUI: play and analyze with any engine | JavaScript |
 | [`arena`](arena) | Jieqi Arena: matches between two engines, with the arena as the arbiter | JavaScript |
+| [`bridge`](bridge) | Jieqi bridge: the other Jieqi engines (AB-JChess, jqe, Pikafish's Jieqi branches), which speak UCI, run as JEP engines | JavaScript |
 | [`shared`](shared) | What the GUI and the arena share: the local server, the engine list, the board | JavaScript |
 
 ## How the modules fit together
@@ -17,14 +18,15 @@ Everything for playing and analyzing Jieqi (揭棋) by computer: a standard, a r
 ```
              ┌──► core ───► engine ◄──► train
 standard ────┤                 │
-             └──► gui, arena ◄─ JEP
+             └──► gui, arena ◄─ JEP ◄── bridge ◄── UCI ── other engines
 ```
 
 - `standard` depends on none of the others. Where a program and its documents disagree, the program is wrong.
 - `core` implements the standard. Its tests run the vectors in [`standard/conformance`](standard/conformance).
-- Each engine in `engine` takes its rules from `core` and speaks JEP through the engine kit.
+- The engine in `engine` takes its rules from `core` and speaks JEP through the engine kit.
 - `train` runs the engine's self-play and trains its network; the engine reads the networks it writes.
 - `gui` and `arena` take their rules from the reference implementation in [`standard/reference`](standard/reference) and know engines only through JEP, so they run any engine that speaks it. Both find the engines in `engines/` by themselves.
+- The other Jieqi engines speak UCI, in the dialect of Pikafish's Jieqi branch. `bridge` speaks JEP for them, with the reference implementation's rules, so the GUI and the arena run them as well. The engine here speaks that dialect too, so it also runs in hosts written for it, such as JieqiBox.
 
 ## Getting started
 
@@ -35,18 +37,19 @@ gui.cmd           # the GUI, in a window of its own (or: npm run gui)
 arena.cmd         # the arena (or: npm run arena)
 ```
 
+To play or test against AB-JChess, jqe or an engine of Pikafish's Jieqi branches, put it in `engines/<name>/` with an `engine.json`; [`bridge`](bridge) says how, and where each comes from.
+
 ```bash
 npm install       # once, for the checks
 npm run viewer    # the standard's record viewer, at http://localhost:8080/viewer/
 npm run check     # the tests and checks of every module
 ```
 
-To train an engine (on Windows with an AMD Radeon card; see [`train`](train) for others):
+To train the engine (on Windows with an AMD Radeon card; see [`train`](train) for others):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File train\setup.ps1   # once
-.\train.cmd 3                                              # Jieqifish, three hours; run it again to continue
-.\train.cmd 24 jieqizero                                   # JieqiZero, a day; run it again to continue
+.\train.cmd 3                                              # three hours; run it again to continue
 ```
 
 The Rust crates are one Cargo workspace and the JavaScript packages one npm workspace, so `cargo` and `npm` also work from here: `cargo test --workspace --all-features`, `npm test -w jieqi-arena`. Each module has a README of its own.

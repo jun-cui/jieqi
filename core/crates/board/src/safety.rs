@@ -12,7 +12,7 @@ use crate::attacks::{
 use crate::bitboard::Bitboard;
 use crate::board::Board;
 use crate::moves::Move;
-use crate::piece::{PieceType, Side};
+use crate::piece::{Piece, PieceType, Side};
 use crate::point::Point;
 
 /// What bears on a General.
@@ -30,6 +30,32 @@ pub(crate) struct Safety {
     pub barred: Bitboard,
 }
 
+/// What a side's moves need to give jiang, worked out once for a position (see
+/// [`Board::jiang_points`]).
+#[derive(Clone, Copy, Debug)]
+pub struct JiangPoints {
+    /// The other side's General.
+    general: Point,
+    /// By piece type, the points from which it attacks the General.
+    direct: [Bitboard; PieceType::COUNT],
+    /// The pieces whose leaving may uncover jiang.
+    shields: Bitboard,
+    /// The empty points where any piece becomes the screen of a Cannon that has none.
+    screens: Bitboard,
+}
+
+impl JiangPoints {
+    /// The points where a piece of `side` that makes a quiet move can give jiang; any point, if
+    /// one of them can uncover an attack by leaving.
+    #[inline]
+    pub(crate) fn targets(&self, side: Bitboard) -> Bitboard {
+        if (self.shields & side).any() {
+            return Bitboard::FULL;
+        }
+        self.direct.iter().fold(self.screens, |points, &direct| points | direct)
+    }
+}
+
 impl Board {
     /// Whether `side`'s General is under jiang, or faces the other General (rules 6.1 and 6.2).
     #[inline]
@@ -42,6 +68,42 @@ impl Board {
     #[inline]
     pub fn giving_jiang(&self, side: Side) -> Bitboard {
         self.safety(side, self.general(side), self.occupied()).jiang
+    }
+
+    /// What the side to move needs to give jiang, for [`Board::gives_jiang`].
+    #[inline]
+    pub fn jiang_points(&self) -> JiangPoints {
+        let us = self.turn();
+        let (general, occupied) = (self.general(us.opponent()), self.occupied());
+        let safety = self.safety(us.opponent(), general, occupied);
+        let mut direct = [Bitboard::EMPTY; PieceType::COUNT];
+        direct[PieceType::Advisor.index()] = advisor_attacks(general);
+        direct[PieceType::Elephant.index()] = elephant_attacks(general, occupied);
+        direct[PieceType::Horse.index()] = horse_attackers(general, occupied);
+        direct[PieceType::Chariot.index()] = chariot_attacks(general, occupied);
+        direct[PieceType::Cannon.index()] = cannon_attacks(general, occupied);
+        direct[PieceType::Soldier.index()] = soldier_attackers(us, general);
+        JiangPoints { general, direct, shields: safety.shields, screens: safety.barred }
+    }
+
+    /// Whether a legal move gives jiang, by the piece that moves or by one it uncovers; `points`
+    /// are those of this position. What a dark piece turns out to be is not known before it
+    /// moves, so its move counts only for what it uncovers.
+    #[inline]
+    pub fn gives_jiang(&self, mv: Move, points: &JiangPoints) -> bool {
+        let (from, to) = (mv.from(), mv.to());
+        let after = self.occupied().without(from).with(to);
+        let direct = match self.piece(from) {
+            // A Cannon that moves along a line of the General is not in its own way.
+            Some(Piece::Revealed(_, PieceType::Cannon)) if lines(points.general).contains(from) => {
+                cannon_attacks(points.general, after).contains(to)
+            }
+            Some(Piece::Revealed(_, piece_type)) => points.direct[piece_type.index()].contains(to),
+            _ => false,
+        };
+        direct
+            || (points.shields.contains(from) || points.screens.contains(to))
+                && self.general_attackers(points.general, self.turn(), after).without(from).any()
     }
 
     /// Whether `mv` leaves the General of the piece that makes it safe (rule 6.3), whichever
@@ -85,8 +147,8 @@ impl Board {
         ((chariot_attacks(point, occupied) & chariots)
             | (cannon_attacks(point, occupied) & movers(PieceType::Cannon))
             | (horse_attackers(point, occupied) & movers(PieceType::Horse))
-            | (elephant_attacks(point, occupied) & self.far_movers(PieceType::Elephant))
-            | (advisor_attacks(point) & self.far_movers(PieceType::Advisor))
+            | (elephant_attacks(point, occupied) & movers(PieceType::Elephant))
+            | (advisor_attacks(point) & movers(PieceType::Advisor))
             | (soldier_attackers(by, point) & movers(PieceType::Soldier)))
             & self.side(by)
     }
@@ -123,8 +185,8 @@ impl Board {
     #[inline(never)]
     fn attacked_from_close_by(&self, point: Point, them: Side, occupied: Bitboard) -> bool {
         let attackers = horse_attackers(point, occupied) & self.movers(PieceType::Horse)
-            | elephant_attacks(point, occupied) & self.far_movers(PieceType::Elephant)
-            | advisor_attacks(point) & self.far_movers(PieceType::Advisor)
+            | elephant_attacks(point, occupied) & self.movers(PieceType::Elephant)
+            | advisor_attacks(point) & self.movers(PieceType::Advisor)
             | soldier_attackers(them, point) & self.movers(PieceType::Soldier);
         (attackers & self.side(them)).any()
     }
@@ -144,7 +206,7 @@ impl Board {
     #[inline(always)]
     fn horses_and_elephants_in_reach(&self, point: Point) -> Bitboard {
         horse_attackers(point, Bitboard::EMPTY) & self.movers(PieceType::Horse)
-            | elephant_attacks(point, Bitboard::EMPTY) & self.far_movers(PieceType::Elephant)
+            | elephant_attacks(point, Bitboard::EMPTY) & self.movers(PieceType::Elephant)
     }
 
     /// Works out what bears on the General of `us`, which stands on `general`. No attacks are
@@ -191,7 +253,7 @@ impl Board {
                 }
             }
             jiang |= near
-                & (advisor_attacks(general) & self.far_movers(PieceType::Advisor)
+                & (advisor_attacks(general) & self.movers(PieceType::Advisor)
                     | soldier_attackers(them, general) & self.movers(PieceType::Soldier));
         }
         Safety { jiang, shields, barred }

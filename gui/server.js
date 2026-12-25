@@ -42,7 +42,7 @@ function arenaGame(match, game) {
 }
 
 const BROWSE = {
-  network: { title: 'Choose a network', filter: 'Networks (*.jnn;*.jzn)|*.jnn;*.jzn|All files (*.*)|*.*', start: join(ROOT, 'runs') },
+  network: { title: 'Choose a network', filter: 'Networks (*.jnn)|*.jnn|All files (*.*)|*.*', start: join(ROOT, 'runs') },
   program: { title: 'Choose an engine program', filter: 'Programs (*.exe)|*.exe|All files (*.*)|*.*', start: join(ROOT, 'engines') },
 };
 

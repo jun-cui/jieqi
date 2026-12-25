@@ -1,15 +1,15 @@
 // Engine panels. Each slot runs one engine process: it analyzes the current
-// position, and the first slot also plays when the engine has a side. The
-// panel shows the network the engine says it loaded, the score for Red, the
-// reveal breakdown of the best move, the candidate lines, and one entry per
-// completed depth, newest first.
+// position, and plays the sides it is given. The panel shows the network the
+// engine says it loaded, the score for Red, the reveal breakdown of the best
+// move, the candidate lines, and one entry per completed depth, newest first.
 
-import { RED, sideName, parseMoveCode } from 'jieqi-standard';
-import { h, fill, popover, menu, segmented, formatNodes, formatMs, toast, api, optionControl } from '/shared/dom.js';
-import { icon } from '/shared/icons.js';
+import { RED, sideName } from 'jieqi-standard';
+import { h, fill, arrange, popover, menu, segmented, formatNodes, formatMs, clockLabel, toast, api, optionControl } from '/shared/dom.js';
+import { icon, engineSideIcon } from '/shared/icons.js';
 import { glyph } from '/shared/board.js';
 import { EngineSession } from './session.js';
-import { notateLine, typeOf } from './jieqi.js';
+import { notateLine, typeOf, SIDES } from './jieqi.js';
+import { parseControl } from './clock.js';
 
 export const MAX_SLOTS = 4;
 const KEEP_ITERATIONS = 24;
@@ -33,14 +33,32 @@ export function formatEval(evRed, killRed, style = 'pct', { long = false } = {})
   return (evRed * 100).toFixed(1);
 }
 
-export function limitsOf(play) {
+/** The limits of a move by the settings' `play`; none under a game clock, when the engine takes its own time. */
+export function limitsOf({ play, clock }) {
+  if (clock?.on) return null;
   const v = Number(play?.value);
   if (play?.kind === 'depth') return { depth: Math.max(1, Math.round(v) || 8) };
   if (play?.kind === 'nodes') return { nodes: Math.max(1, Math.round(v) || 100000) };
   return { time_ms: Math.max(10, Math.round(v) || 1000) };
 }
 
+/** The time the engine plays with, in words: "5s a move", or the game clock, "10 min + 5 s". */
+export function timeLabel({ play, clock }) {
+  if (clock.on) {
+    const { baseMs, incMs } = parseControl(clock.control);
+    return clockLabel(baseMs, incMs);
+  }
+  const { depth, nodes, time_ms } = limitsOf({ play });
+  return depth ? `depth ${depth}` : nodes ? `${formatNodes(nodes)} nodes a move` : `${formatMs(time_ms)} a move`;
+}
+
 const fileName = (path) => String(path ?? '').split(/[\\/]/).pop();
+
+/** The element `make` builds, kept in `store` under `name` and built again only when `key` changes. */
+function kept(store, name, key, make) {
+  if (store[name]?.key !== key) store[name] = { key, el: make() };
+  return store[name].el;
+}
 
 /** An engine's exit code in words: ended from outside, crashed (a Windows status), or the code. */
 function exitText(code) {
@@ -56,7 +74,7 @@ export function fileTime(ms) {
   return `${d.getDate()} ${d.toLocaleString('en', { month: 'short' })} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-/** How a network choice reads: "with the engine", "newest of jieqifish", or the file's name. */
+/** How a network choice reads: "with the engine", "newest of taida", or the file's name. */
 export function choiceLabel(choice) {
   if (!choice) return '';
   if (choice.kind === 'newest') return `newest of ${choice.run}`;
@@ -65,7 +83,7 @@ export function choiceLabel(choice) {
 }
 
 /**
- * What one of this repository's engines says it loaded (its hello's x_net, "91958c17 jieqifish gen 172"), checked against
+ * What one of this repository's engines says it loaded (its hello's x_net, "91958c17 taida gen 172"), checked against
  * the network file it was started with: { got: { id, description }, want, problem }.
  */
 function checkNetwork(session) {
@@ -99,13 +117,16 @@ export class EngineSlot {
     // What the best move is worth for each identity its dark piece could have: up to half again
     // the work per depth, so it is asked for only when wanted.
     this.breakdown = !!config.breakdown;
+    // The sides that are this engine's when an engine plays them: 'red', 'black' (app.takeSide).
+    this.sides = Object.keys(SIDES).filter((side) => config.sides?.includes(side));
     this.session = null;
     this.error = null;
     this.out = null;
     this.files = null; // the program and network it was started with
     this.loaded = null; // checkNetwork()
-    this.el = h('div', { class: 'slot' });
     this._raf = 0;
+    this._kept = {};
+    this._build();
   }
 
   get color() {
@@ -117,7 +138,7 @@ export class EngineSlot {
   }
 
   config() {
-    return { engine: this.engineId, lines: this.lines, breakdown: this.breakdown };
+    return { engine: this.engineId, lines: this.lines, breakdown: this.breakdown, sides: this.sides };
   }
 
   // -------------------------------------------------------------- Process
@@ -237,8 +258,11 @@ export class EngineSlot {
     }).catch(() => {});
   }
 
-  /** Search `node` as the player of `side` and resolve with the engine's move message. */
-  play(tree, node, side, limits) {
+  /**
+   * Search `node` as the player of `side` and resolve with the engine's move message. Under a game
+   * clock, `clock` is called as the search starts and gives both sides' times.
+   */
+  play(tree, node, side, { limits = null, clock = null } = {}) {
     if (!this.session) return Promise.reject(new Error('choose an engine first'));
     if (!this.supports(tree.rules.id, side)) return Promise.reject(new Error(`${this.entry?.name} cannot play ${tree.rules.id} as ${side}`));
     return this.session.analyze({
@@ -246,6 +270,7 @@ export class EngineSlot {
       side,
       position: tree.enginePosition(node, side),
       limits,
+      clock,
       node,
       view: side,
       tree,
@@ -276,11 +301,13 @@ export class EngineSlot {
       const game = req.tree.viewGame(req.node, req.view);
       this.out = {
         key: req.key, node: req.node, view: req.view, mode: req.mode, game,
-        pos: game.position, turn: game.position.turn, iterations: [], candidates: [], progress: null, started: performance.now(),
+        pos: game.position, turn: game.position.turn, iterations: [], candidates: [], progress: null, reached: 0, kept: {},
       };
     } else {
+      // The same position again, after a pause: the engine starts over, faster than the first time,
+      // and what it had found stays until it is as deep again.
       this.out.mode = req.mode;
-      this.out.started = performance.now();
+      this.out.reached = this.out.iterations[0]?.depth ?? 0;
     }
     this._schedule();
   }
@@ -296,6 +323,10 @@ export class EngineSlot {
       depth: info.depth ?? out.progress?.depth,
       seldepth: info.seldepth ?? out.progress?.seldepth,
     };
+    if (info.depth < out.reached) {
+      this._schedule();
+      return;
+    }
     if (info.score && typeof info.score.ev === 'number' && Number.isInteger(info.depth)) {
       const it = {
         depth: info.depth,
@@ -306,30 +337,19 @@ export class EngineSlot {
         nodes: info.nodes,
         nps: info.nps,
         line: Array.isArray(info.line) ? info.line : [],
+        kept: {},
       };
       const top = out.iterations[0];
       if (top && top.depth === it.depth) out.iterations[0] = it;
       else out.iterations.unshift(it);
       if (out.iterations.length > KEEP_ITERATIONS) out.iterations.length = KEEP_ITERATIONS;
-      if (this.index === 0) {
+      // The game keeps what the first engine says, and what each engine says about its own moves.
+      if (this.index === 0 || req.mode === 'play') {
         req.node.evals[req.view] = { score: info.score, depth: info.depth, line: it.line };
       }
     }
     if (Array.isArray(info.candidates) && info.candidates.length) out.candidates = info.candidates;
     this._schedule();
-  }
-
-  /** The best move now, as { from, to }, for the board's arrow. */
-  best() {
-    const out = this.out;
-    const code = out?.candidates?.[0]?.move ?? out?.iterations[0]?.line?.[0];
-    if (!code) return null;
-    try {
-      const m = parseMoveCode(code);
-      return { from: m.from, to: m.to, code };
-    } catch {
-      return null;
-    }
   }
 
   /** Red's expected score now, and the kill if one is proven. */
@@ -349,6 +369,61 @@ export class EngineSlot {
 
   // -------------------------------------------------------------- Panel
 
+  /**
+   * The parts of the panel that stay. An engine reports many times a second, and what the user has
+   * open or is about to click has to outlive that: render() changes these parts where they are, and
+   * builds a line of the output again only when it says something else.
+   */
+  _build() {
+    this.swatch = h('span', { class: 'swatch' });
+    this.select = h('select', {
+      title: 'Engine',
+      onchange: (e) => {
+        this.setEngine(e.target.value || null);
+        this.app.saveSlots();
+      },
+    });
+    this.verbEl = h('span', { class: 'verb' });
+    this.speedEl = h('span', { class: 'speed' });
+    this.stateEl = h('span', { class: 'state' }, this.verbEl, this.speedEl);
+    this.sideButtons = Object.keys(SIDES).map((side) => h('button', { onclick: () => this.app.takeSide(this, side) }, engineSideIcon(side)));
+    const options = h('button', { class: 'icon-btn sm', title: 'Engine settings', onclick: (e) => this.openOptions(e.currentTarget) }, icon('sliders'));
+    this.closeButton = h('button', { class: 'icon-btn sm', title: 'Close this engine', onclick: () => this.app.removeSlot(this) }, icon('x'));
+    this.head = h('div', { class: 'slot-head' }, this.swatch, this.select, this.stateEl, this.sideButtons, options, this.closeButton);
+    this.el = h('div', { class: 'slot' }, this.head);
+  }
+
+  _renderHead(verb, speed, busy) {
+    const app = this.app;
+    const { engines } = app;
+    const listed = JSON.stringify(engines.map((e) => [e.id, e.name]));
+    if (this._listed !== listed) {
+      this._listed = listed;
+      fill(this.select, h('option', { value: '' }, 'No engine'), engines.map((e) => h('option', { value: e.id }, e.name)));
+    }
+    const chosen = this.entry ? this.engineId : '';
+    if (this.select.value !== chosen) this.select.value = chosen;
+    this.swatch.style.background = `var(--arrow-${this.color})`;
+    this.stateEl.classList.toggle('busy', busy);
+    if (this.verbEl.textContent !== verb) this.verbEl.textContent = verb;
+    if (this.speedEl.textContent !== speed) this.speedEl.textContent = speed;
+    // Which sides it plays is a question only among several engines: the toolbar turns them on and off.
+    const several = app.slots.length > 1;
+    this.closeButton.classList.toggle('hidden', !several);
+    Object.entries(SIDES).forEach(([side, label], i) => {
+      const button = this.sideButtons[i];
+      const mine = app.slotFor(side) === this;
+      const plays = mine && app.players[side];
+      const look = ['icon-btn sm plays', !several && 'hidden', mine && 'mine', plays && 'on'].filter(Boolean).join(' ');
+      if (button.className !== look) {
+        button.className = look;
+        button.title = plays ? `Plays ${label}` : `Let this engine play ${label}`;
+        button.setAttribute('aria-pressed', String(plays));
+      }
+      button.disabled = !this.entry;
+    });
+  }
+
   render() {
     const app = this.app;
     const s = app.settings;
@@ -357,38 +432,22 @@ export class EngineSlot {
     // The engine's own search for the move it just played stays in view until something else starts.
     const out = this.out && (this.out.node === cur || (this.out.mode === 'play' && this.out.node === cur.parent && !this.searching)) ? this.out : null;
     const busy = this.searching;
-    const select = h('select', {
-      title: 'Engine',
-      onchange: (e) => {
-        this.setEngine(e.target.value || null);
-        app.saveSlots();
-      },
-    },
-    h('option', { value: '' }, 'No engine'),
-    app.engines.map((e) => h('option', { value: e.id, selected: e.id === this.engineId }, e.name)));
+    const nps = busy && out?.progress?.nps;
+    const verb = this.error ? '' : !this.session ? (entry ? 'starting…' : '') : busy ? (out?.mode === 'play' ? 'thinking' : 'analyzing') : '';
+    this._renderHead(verb, verb && nps ? `${formatNodes(nps)}/s` : '', busy);
 
-    const p = out?.progress;
-    const state = this.error ? '' : !this.session ? (entry ? 'starting…' : '')
-      : busy ? [out?.mode === 'play' ? 'thinking' : 'analyzing', p?.nps ? ` · ${formatNodes(p.nps)}/s` : ''].join('') : '';
-    const head = h('div', { class: 'slot-head' },
-      h('span', { class: 'swatch', style: { background: `var(--arrow-${this.color})` } }),
-      select,
-      h('span', { class: ['state', busy && 'busy'] }, state),
-      h('button', { class: 'icon-btn sm', title: 'Engine settings', onclick: (e) => this.openOptions(e.currentTarget) }, icon('sliders')),
-      this.index > 0 ? h('button', { class: 'icon-btn sm', title: 'Close this engine', onclick: () => app.removeSlot(this) }, icon('x')) : null);
-
-    const parts = [head, this._networkLine()];
+    const parts = [this.head, this._networkLine()];
+    const note = (text) => kept(this._kept, 'note', text, () => h('div', { class: 'empty' }, text));
     if (this.error) {
       // An engine that stopped can be started again here, without choosing it anew.
-      parts.push(h('div', { class: 'empty err' }, h('span', {}, this.error),
-        entry && !this.session ? h('button', { class: 'btn', onclick: () => this.restart('started again') }, icon('restart'), 'Start again') : null));
-    } else if (!entry) parts.push(h('div', { class: 'empty' }, 'Choose an engine to analyze with.'));
+      const again = !!entry && !this.session;
+      parts.push(kept(this._kept, 'error', JSON.stringify([this.error, again]), () => h('div', { class: 'empty err' }, h('span', {}, this.error),
+        again ? h('button', { class: 'btn', onclick: () => this.restart('started again') }, icon('restart'), 'Start again') : null)));
+    } else if (!entry) parts.push(note('Choose an engine to analyze with.'));
     else if (!out || (!out.iterations.length && !busy)) {
-      parts.push(h('div', { class: 'empty' }, app.analyzing || out ? 'Waiting for the engine…' : 'Press Analyze (Space) to start.'));
-    } else {
-      parts.push(...this._renderOutput(out, s));
-    }
-    fill(this.el, parts);
+      parts.push(note(app.analyzing || out ? 'Waiting for the engine…' : 'Press Analyze (Space) to start.'));
+    } else parts.push(...this._renderOutput(out, s));
+    arrange(this.el, parts);
   }
 
   /**
@@ -400,7 +459,7 @@ export class EngineSlot {
     if (!entry?.ours || !this.session) return null;
     const l = this.loaded;
     const choice = this.app.networkChoice(this.engineId);
-    if (!l) return h('div', { class: 'net-line wait' }, h('span', { class: 'dot' }), 'loading the network…');
+    if (!l) return kept(this._kept, 'net', 'wait', () => h('div', { class: 'net-line wait' }, h('span', { class: 'dot' }), 'loading the network…'));
     const why = this._loadError();
     const title = l.problem
       ? [l.problem + (why ? `: ${why}` : ''), l.got ? `It runs ${l.got.description} (${l.got.id}) instead.` : '', 'Click to choose another network.'].filter(Boolean).join('\n')
@@ -408,7 +467,7 @@ export class EngineSlot {
         choice?.kind === 'newest' ? `A newer generation of ${choice.run} is loaded as soon as training makes it.` : '',
         choice?.kind === 'bundled' ? 'Training replaces it when it installs a new generation, and it is reloaded then.' : '',
         'Click to choose another network.'].filter(Boolean).join('\n');
-    return h('button', {
+    return kept(this._kept, 'net', title, () => h('button', {
       class: ['net-line', l.problem ? 'bad' : 'ok'],
       title,
       onclick: (e) => this.networkMenu(e.currentTarget),
@@ -418,7 +477,7 @@ export class EngineSlot {
       ? h('span', { class: 'what' }, l.problem, why ? h('span', { class: 'why' }, ` — ${why}`) : null)
       : h('span', { class: 'what' }, l.got?.description || '?'),
     l.problem ? null : h('span', { class: 'how' }, choiceLabel(choice)),
-    h('span', { class: 'chev' }, icon('next')));
+    h('span', { class: 'chev' }, icon('next'))));
   }
 
   /** Why the network the engine was given did not load, when it can be told. */
@@ -427,7 +486,10 @@ export class EngineSlot {
     return want && !want.missing ? loadError(this.session?.stderr ?? '', want.path) : '';
   }
 
-  /** Choose the network: the one with the engine, a run's newest (it follows training), or a file. */
+  /**
+   * Choose the network: the one with the engine, a run's newest (it follows training), or a file.
+   * A run whose newest is the network the engine already has with it is not listed a second time.
+   */
   async networkMenu(anchor) {
     const app = this.app;
     const id = this.engineId;
@@ -438,13 +500,17 @@ export class EngineSlot {
     const pick = (c) => app.setNetwork(id, c);
     const item = (label, sub, on, onClick, title) => ({ label, sub, onClick, icon: on ? icon('check') : h('span', { class: 'menu-gap' }), checked: on, title });
     const items = [{ head: `Network for ${entry.name}` }];
+    const following = (r) => choice?.kind === 'newest' && choice.run === r.run;
+    const runs = app.runsOf(entry);
+    const same = runs.filter((r) => r.newest.id === entry.bundled?.id);
     if (entry.bundled) {
-      items.push(item('With the engine', entry.bundled.description, choice?.kind === 'bundled', () => pick({ kind: 'bundled' })));
+      const on = choice?.kind === 'bundled' || same.some(following);
+      items.push(item(entry.bundled.description, 'with the engine', on, () => pick(on ? choice : { kind: 'bundled' })));
     }
-    for (const r of app.runsOf(entry)) {
-      items.push(item(`Newest of ${r.run}`, `gen ${r.newest.gen}`, choice?.kind === 'newest' && choice.run === r.run, () => pick({ kind: 'newest', run: r.run })));
+    for (const r of runs) {
+      if (!same.includes(r)) items.push(item(r.newest.description || `gen ${r.newest.gen}`, `newest of ${r.run}`, following(r), () => pick({ kind: 'newest', run: r.run })));
     }
-    if (choice?.kind === 'file') items.push(item(fileName(choice.path), this.loaded?.got?.description ?? '', true, () => pick(choice)));
+    if (choice?.kind === 'file') items.push(item(this.files?.network?.description || fileName(choice.path), fileName(choice.path), true, () => pick(choice)));
     items.push('sep', { label: 'Choose a file…', icon: icon('open'), onClick: () => this.browseNetwork() });
     menu(anchor, items, { className: 'net-menu' });
   }
@@ -473,14 +539,15 @@ export class EngineSlot {
     const best = out.candidates[0];
     if (best?.reveals?.length) {
       const mover = out.turn;
-      nodes.push(h('div', { class: 'breakdown', title: "Red's score if the moving dark piece turns out to be…" },
+      nodes.push(kept(out.kept, 'breakdown', JSON.stringify([best.reveals, s.glyphs, s.evalStyle]), () => h('div', { class: 'breakdown', title: "Red's score if the moving dark piece turns out to be…" },
         best.reveals.slice().sort((a, b) => typeOf(a.as) - typeOf(b.as)).map((r) => h('span', {
           class: ['chip-piece', sideName(mover)],
           title: `${Math.round(r.p * 1000) / 10}% likely`,
-        }, h('span', { class: 'g' }, glyph(mover, typeOf(r.as), s.glyphs)), h('span', { class: 'v' }, formatEval(redShare(r.ev, mover), null, s.evalStyle))))));
+        }, h('span', { class: 'g' }, glyph(mover, typeOf(r.as), s.glyphs)), h('span', { class: 'v' }, formatEval(redShare(r.ev, mover), null, s.evalStyle)))))));
     }
     if (this.lines > 1 && out.candidates.length > 1) {
-      nodes.push(h('div', { class: 'cands' }, out.candidates.slice(0, this.lines).map((c) => {
+      const shown = out.candidates.slice(0, this.lines);
+      nodes.push(kept(out.kept, 'cands', JSON.stringify([shown, s.notation, s.evalStyle]), () => h('div', { class: 'cands' }, shown.map((c) => {
         const line = Array.isArray(c.line) && c.line.length ? c.line : [c.move];
         return h('div', {
           class: 'cand',
@@ -488,18 +555,20 @@ export class EngineSlot {
           onmouseenter: () => this.app.previewMove(c.move),
           onmouseleave: () => this.app.previewMove(null),
         }, h('span', { class: 'v' }, formatEval(redShare(c.ev, out.turn), null, s.evalStyle)), this._pv(out, line, notateLine(out.pos, line, s.notation), false));
-      })));
+      }))));
     }
     // One entry per completed depth, newest first, as "Depth · Red · Time · NPS" over the line.
-    nodes.push(h('div', { class: 'log' }, out.iterations.slice(0, SHOW_ITERATIONS).map((x, i) => {
-      if (x.pv?.mode !== s.notation) x.pv = { mode: s.notation, items: notateLine(out.pos, x.line, s.notation) };
-      return h('div', { class: ['it', i > 0 && 'old'] },
+    const log = kept(out.kept, 'log', '', () => h('div', { class: 'log' }));
+    nodes.push(arrange(log, out.iterations.slice(0, SHOW_ITERATIONS).map((x, i) => {
+      const entry = kept(x.kept, 'entry', `${s.notation} ${s.evalStyle}`, () => h('div', { class: 'it' },
         h('div', { class: 'hd' },
           h('span', {}, `Depth ${x.depth}`),
           h('span', {}, `Red ${formatEval(x.ev, x.kill, s.evalStyle)}`),
           h('span', {}, `Time ${formatMs(x.time)}`),
           x.nps ? h('span', {}, `NPS ${formatNodes(x.nps)}`) : null),
-        this._pv(out, x.line, x.pv.items, true));
+        this._pv(out, x.line, notateLine(out.pos, x.line, s.notation), true)));
+      entry.classList.toggle('old', i > 0);
+      return entry;
     })));
     return nodes;
   }
@@ -564,25 +633,9 @@ export class EngineSlot {
         },
       })));
 
-    if (this.index === 0) {
-      const play = { ...app.settings.play };
-      const unit = { time: 'ms', depth: 'plies', nodes: 'nodes' };
-      const val = h('input', { type: 'number', min: 1, value: play.value, style: { width: '92px' } });
-      const kind = h('select', { style: { width: '92px' } }, ['time', 'depth', 'nodes'].map((k) => h('option', { value: k, selected: k === play.kind }, k[0].toUpperCase() + k.slice(1))));
-      const unitEl = h('span', { class: 'faint unit' }, unit[play.kind]);
-      const save = () => {
-        const next = { kind: kind.value, value: Math.max(1, Number(val.value) || 1) };
-        unitEl.textContent = unit[next.kind];
-        app.saveSettings({ play: next });
-      };
-      kind.onchange = () => {
-        val.value = { time: 2000, depth: 12, nodes: 1000000 }[kind.value];
-        save();
-      };
-      val.onchange = save;
-      rows.append(h('div', { class: 'section-title' }, 'Playing'));
-      rows.append(row('Each move', null, kind, val, unitEl));
-    }
+    rows.append(h('div', { class: 'section-title' }, 'Playing'));
+    rows.append(row('Time', 'So much for each move, or a game clock',
+      h('button', { class: 'btn', onclick: (e) => app.openTime(e.currentTarget) }, icon('clock'), timeLabel(app.settings))));
 
     if (hello) {
       const opts = (hello.options ?? []).filter((o) => !(entry?.ours && o.name === 'net'));

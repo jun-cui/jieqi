@@ -91,13 +91,6 @@ impl Position {
         &self.board
     }
 
-    /// Confines revealed Advisors and Elephants as the `confined` modifier says (rule 11), or
-    /// frees them. [`Game`](crate::Game) sets this from its ruleset.
-    #[inline]
-    pub fn set_confined(&mut self, confined: bool) {
-        self.board.set_confined(confined);
-    }
-
     /// The side to move.
     #[inline]
     pub const fn turn(&self) -> Side {

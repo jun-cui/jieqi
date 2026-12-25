@@ -125,35 +125,27 @@ pub fn run(engine: impl Engine) -> Result<(), String> {
 
 /// Speaks the protocol for `engine`, reading messages from `input` and writing to `output`, until
 /// told to quit or the input ends.
+///
+/// A host whose first line is `uci` speaks UCI instead, in the dialect of Pikafish's Jieqi
+/// branch: [`crate::uci`] then translates for the same session.
 pub fn run_with<E: Engine>(
     engine: E,
     input: impl BufRead,
     output: impl Write + Send + 'static,
 ) -> Result<(), String> {
-    let mut session = Session {
-        out: Output(Arc::new(Mutex::new(Box::new(output)))),
-        engine: Arc::new(Mutex::new(engine)),
-        busy: Arc::new(AtomicBool::new(false)),
-        control: None,
-        search: None,
-        rules: Ruleset::JIEQI,
-        game: None,
-        view: View::Public,
-        move_overhead_ms: DEFAULT_MOVE_OVERHEAD_MS,
-        last_ev: Arc::new(AtomicU64::new(0.5f64.to_bits())),
-    };
-    for line in input.lines() {
-        let Ok(line) = line else { break };
-        if line.trim().is_empty() {
-            continue;
-        }
+    let mut lines = input.lines().map_while(Result::ok).filter(|line| !line.trim().is_empty());
+    let first = lines.next();
+    if first.as_deref().map(str::trim) == Some("uci") {
+        return crate::uci::run_lines(engine, first.into_iter().chain(lines), output);
+    }
+    let mut session = Session::new(engine, output);
+    for line in first.into_iter().chain(lines) {
         if !session.handle(&line) {
             return Ok(());
         }
     }
     // End of input counts as stop, then quit: answer a running search before leaving.
-    session.stop_search();
-    session.wait();
+    session.finish();
     Ok(())
 }
 
@@ -197,7 +189,7 @@ fn write_line(out: &mut dyn Write, message: &Value) {
 }
 
 /// A session with a host.
-struct Session<E: Engine> {
+pub(crate) struct Session<E: Engine> {
     out: Output,
     engine: Arc<Mutex<E>>,
     busy: Arc<AtomicBool>,
@@ -213,8 +205,36 @@ struct Session<E: Engine> {
 }
 
 impl<E: Engine> Session<E> {
+    /// A session for `engine`, whose messages go to `output`, one line each.
+    pub(crate) fn new(engine: E, output: impl Write + Send + 'static) -> Session<E> {
+        Session {
+            out: Output(Arc::new(Mutex::new(Box::new(output)))),
+            engine: Arc::new(Mutex::new(engine)),
+            busy: Arc::new(AtomicBool::new(false)),
+            control: None,
+            search: None,
+            rules: Ruleset::JIEQI,
+            game: None,
+            view: View::Public,
+            move_overhead_ms: DEFAULT_MOVE_OVERHEAD_MS,
+            last_ev: Arc::new(AtomicU64::new(0.5f64.to_bits())),
+        }
+    }
+
+    /// The end of the host's input: stops a running search and waits for its answer.
+    pub(crate) fn finish(&mut self) {
+        self.stop_search();
+        self.wait();
+    }
+
+    /// Waits for a running search to end by itself, for hosts that send the next command without
+    /// waiting for the answer to the last (UCI's, which then expect the engine to wait).
+    pub(crate) fn idle(&mut self) {
+        self.wait();
+    }
+
     /// Handles one line; `false` once the session should end.
-    fn handle(&mut self, line: &str) -> bool {
+    pub(crate) fn handle(&mut self, line: &str) -> bool {
         let Ok(message @ Value::Object(_)) = serde_json::from_str::<Value>(line) else {
             self.out.error("bad-message", "each line must be one JSON object");
             return true;
@@ -493,6 +513,10 @@ impl<E: Engine> Session<E> {
             let clock = Clock {
                 left_ms: [get("red_ms"), get("black_ms")],
                 inc_ms: [get("red_inc_ms"), get("black_inc_ms")],
+                moves_to_go: clock
+                    .get("moves_to_go")
+                    .and_then(Value::as_u64)
+                    .map(|n| n.min(1000) as u32),
             };
             limits = limits.with_clock(clock, turn, overhead);
         }
@@ -660,7 +684,8 @@ mod tests {
     use super::*;
     use std::sync::mpsc::{Receiver, channel};
 
-    /// An engine that plays its first legal move at once: enough to drive the protocol.
+    /// An engine that plays its first legal move at once: enough to drive the protocol. The time
+    /// it reports is the longest it might have taken.
     struct FirstMove {
         control: Arc<Stopped>,
         games: u32,
@@ -708,7 +733,7 @@ mod tests {
         fn search(
             &mut self,
             root: &Root,
-            _: Limits,
+            limits: Limits,
             report: &mut dyn FnMut(Report),
         ) -> Option<(Move, Eval)> {
             let mv = *root.position.board().legal_moves().first()?;
@@ -717,7 +742,7 @@ mod tests {
                 depth: 1,
                 seldepth: 1,
                 nodes: 1,
-                time_ms: 0,
+                time_ms: limits.hard_ms.unwrap_or(0),
                 eval,
                 line: vec![mv],
                 candidates: vec![],
@@ -778,6 +803,30 @@ mod tests {
         assert_eq!(out[1]["id"], "g1");
         assert_eq!(out[1]["score"]["ev"], 0.5);
         assert_eq!(out[0]["line"][0], out[1]["move"]);
+    }
+
+    #[test]
+    fn a_clock_is_divided_up_unless_the_move_has_a_time_of_its_own() {
+        let start = Position::start().to_string();
+        let longest = |go: Value| {
+            let position =
+                json!({ "type": "position", "view": "public", "start": start, "moves": [] });
+            messages(session(&format!("{position}\n{go}\n")))[0]["time_ms"].as_u64().unwrap()
+        };
+        let times = json!({ "red_ms": 60_000, "black_ms": 5, "red_inc_ms": 1_000 });
+        let clock = |moves_to_go| Clock { left_ms: [60_000, 5], inc_ms: [1_000, 0], moves_to_go };
+        let limits =
+            |clock| Limits::default().with_clock(clock, Side::Red, DEFAULT_MOVE_OVERHEAD_MS);
+        assert_eq!(
+            Some(longest(json!({ "type": "go", "clock": times }))),
+            limits(clock(None)).hard_ms
+        );
+        let mut last = times.clone();
+        last["moves_to_go"] = json!(1);
+        let last = longest(json!({ "type": "go", "clock": last }));
+        assert_eq!(Some(last), limits(clock(Some(1))).hard_ms);
+        let own = longest(json!({ "type": "go", "clock": times, "limits": { "time_ms": 200 } }));
+        assert_eq!(own, 200 - DEFAULT_MOVE_OVERHEAD_MS);
     }
 
     #[test]

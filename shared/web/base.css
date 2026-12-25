@@ -171,6 +171,15 @@ label.check { display: inline-flex; align-items: center; gap: 8px; cursor: point
 .seg button:hover { color: var(--text); }
 .seg button.on { background: var(--panel); color: var(--text); box-shadow: 0 1px 2px rgb(0 0 0 / 0.14); font-weight: 600; }
 
+/* A game clock: its fields, and under them the usual clocks to pick from. */
+.clock-fields { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.clock-fields input[type='number'] { width: 62px; }
+.clock-fields .unit { color: var(--text-3); font-size: 13px; }
+.clock-fields .picks { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; }
+.clock-fields .picks button { height: 26px; padding: 0 10px; border: 1px solid var(--line-2); border-radius: 99px; background: none; color: var(--text-2); font-size: 12.5px; cursor: pointer; }
+.clock-fields .picks button:hover { background: var(--hover); color: var(--text); }
+.clock-fields .picks button.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+
 .kbd { font: 11px/1 var(--mono); color: var(--text-3); padding: 3px 5px; border: 1px solid var(--line-2); border-radius: 5px; }
 
 /* ------------------------------------------------------------------ Menus and popovers */
@@ -271,10 +280,10 @@ label.check { display: inline-flex; align-items: center; gap: 8px; cursor: point
 .board .dot { fill: rgb(40 25 10 / 0.42); }
 .board .cap { fill: none; stroke: rgb(40 25 10 / 0.5); stroke-width: 3; }
 .board .jiang { fill: none; stroke: #ff2a2a; stroke-width: 3.5; }
-.board .arrow { opacity: 1; }
-.board .arrow.c0 { fill: var(--arrow-0); }
-.board .arrow.c1 { fill: var(--arrow-1); }
-.board .arrow.c2 { fill: var(--arrow-2); }
-.board .arrow.c3 { fill: var(--arrow-3); }
-.board .arrow.preview { fill: #4b4b4b; opacity: 0.7; }
+.board .arrow .c0 { fill: var(--arrow-0); }
+.board .arrow .c1 { fill: var(--arrow-1); }
+.board .arrow .c2 { fill: var(--arrow-2); }
+.board .arrow .c3 { fill: var(--arrow-3); }
+.board .arrow .edge { fill: #fff; stroke: #fff; stroke-width: 3; stroke-linejoin: round; }
+.board .arrow .preview { fill: #4b4b4b; opacity: 0.7; }
 .board.editing .pc { cursor: grab; }

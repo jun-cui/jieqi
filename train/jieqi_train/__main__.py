@@ -18,15 +18,14 @@ import argparse
 import json
 import sys
 
-from jieqifish.run import JieqifishRun
-from jieqizero.run import JieqiZeroRun
+from taida.run import TaidaRun
 
 from .runs import REPO, Run
 
 # The engines whose networks this package trains, by the name a run's config.json gives.
-ENGINES: dict[str, type[Run]] = {"jieqifish": JieqifishRun, "jieqizero": JieqiZeroRun}
-DEFAULT_ENGINE = "jieqifish"
-DEFAULT_RUN = "jieqifish"
+ENGINES: dict[str, type[Run]] = {"taida": TaidaRun}
+DEFAULT_ENGINE = "taida"
+DEFAULT_RUN = "taida"
 
 
 def open_run(name: str, engine: str | None = None) -> Run:
@@ -35,7 +34,7 @@ def open_run(name: str, engine: str | None = None) -> Run:
     saved = json.loads(config.read_text(encoding="utf-8")).get("engine") if config.exists() else None
     if saved and engine and saved != engine:
         raise SystemExit(f"run {name} trains {saved}, not {engine}")
-    # A new run named after an engine trains that engine: train.cmd 3 jieqizero.
+    # A new run named after an engine trains that engine.
     kind = saved or engine or (name if name in ENGINES else DEFAULT_ENGINE)
     if kind not in ENGINES:
         raise SystemExit(f"no engine named {kind}; there is {', '.join(ENGINES)}")

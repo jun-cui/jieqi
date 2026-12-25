@@ -1,11 +1,12 @@
 // The Moves and Position tabs.
 
 import { RED, BLACK, POOL_TYPES, sideIndex, sideName } from 'jieqi-standard';
-import { h, s, menu, toast } from '/shared/dom.js';
+import { h, s, menu, toast, formatMs } from '/shared/dom.js';
 import { icon } from '/shared/icons.js';
 import { glyph } from '/shared/board.js';
 import { notate, poolOf, sideLabel, VIEW_LABELS } from './jieqi.js';
 import { redShare } from './engines.js';
+import { timeResult } from './clock.js';
 
 const REASONS = {
   kill: 'kill', trap: 'no legal move', 'perpetual-jiang': 'perpetual jiang', 'perpetual-chase': 'perpetual chase',
@@ -122,7 +123,7 @@ export function renderMoves(app) {
       class: ['mv', red && 'red-move', n === tree.current && 'cur'],
       onclick: () => app.goTo(n),
       oncontextmenu: (e) => moveMenu(app, n, e),
-      title: n.entry.code,
+      title: n.timing?.time_ms === undefined ? n.entry.code : `${n.entry.code} · ${formatMs(n.timing.time_ms)}`,
     }, moveLabel(app, n)));
     const alts = n.parent.children.slice(1);
     if (alts.length) flushVars.push(h('div', { class: 'vars' }, alts.map((a) => variationLine(app, a))));
@@ -131,7 +132,7 @@ export function renderMoves(app) {
   if (row) list.append(row);
   for (const v of flushVars) list.append(v);
   const last = line.at(-1);
-  const result = last.game.result ?? (tree.meta.result && tree.sameAsLoaded() ? tree.meta.result : null);
+  const result = last.game.result ?? timeResult(last) ?? (tree.meta.result && tree.sameAsLoaded() ? tree.meta.result : null);
   if (result) {
     const r = resultText(result);
     list.append(h('div', { class: 'result-line' }, `${r.who} · ${r.why}`));
@@ -182,7 +183,7 @@ export function renderInfo(app) {
   wrap.append(h('div', { class: 'block' }, h('h3', {}, 'Hidden pieces'), h('div', { class: 'pools' }, poolRow(app, game, BLACK), poolRow(app, game, RED))));
 
   const tags = tree.meta.tags ?? {};
-  const result = node.game.result;
+  const result = node.game.result ?? timeResult(node);
   const r = result ? resultText(result) : null;
   wrap.append(h('div', { class: 'block' },
     h('h3', {}, 'Game'),

@@ -215,20 +215,17 @@ Every finished game has one outcome and one reason.
 
 ## 11. Rule modifiers
 
-A ruleset name may be followed by named modifiers, as in `jieqi+name`, in any order, each at most once. A program that meets a modifier it does not know MUST refuse the game instead of guessing. Two modifiers are defined:
+A ruleset name may be followed by named modifiers, as in `jieqi+name`, in any order, each at most once. A program that meets a modifier it does not know MUST refuse the game instead of guessing. One modifier is defined:
 
 | Modifier | Effect |
 |---|---|
 | `open-capture` | Replaces rule 5.3: the identity of a captured dark piece is shown to both players and to spectators. |
-| `confined` | Replaces the freedom of rules 4.2 and 4.3: a revealed Advisor moves only to points of its own palace and a revealed Elephant only to points on its own side of the river, as dark pieces in those roles do. |
 
 ## Notes
 
 Revealed Advisors and Elephants are free to leave the palace and cross the river because that is how Jieqi is commonly played, and because a piece can be revealed far from where its type normally belongs. Dark pieces still move in role with the usual restrictions, so the opening keeps the shape of Xiangqi.
 
 Capture disclosure is private by default because the resulting difference in knowledge is a large part of what makes Jieqi different from Xiangqi. The `open-capture` modifier exists for anyone who wants both players to know the same things.
-
-The `confined` modifier makes Advisors and Elephants move as in Xiangqi. From the Xiangqi setup with every piece revealed (`rheagaehr/9/1c5c1/s1s1s1s1s/9/9/S1S1S1S1S/1C5C1/9/RHEAGAEHR r - - 0 1`), a game under `jieqi+confined` is a game of Xiangqi, with the repetition rules of section 9. With dark pieces in play, a piece revealed as an Advisor outside its palace can only step into the palace, if it stands next to it, and one revealed as an Elephant across the river can only go back across; like any piece, neither attacks a point it may not move to.
 
 Only a capture resets the natural move limit, as in Xiangqi and in the Jieqi of the main online platforms. A reveal does end the reversible stretch (rule 9.2), but only because no position can come back after it.
 

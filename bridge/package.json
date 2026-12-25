@@ -1,0 +1,16 @@
+{
+  "name": "jieqi-bridge",
+  "private": true,
+  "description": "Jieqi bridge: runs UCI Jieqi engines (the Pikafish dialect) as JEP engines, and checks how such an engine reads the dialect.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "jieqi-uci-bridge": "uci.js"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  },
+  "engines": {
+    "node": ">=22.12"
+  }
+}

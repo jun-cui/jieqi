@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateRecord, redactRecord, verifyOpenedShuffle } from 'jieqi-standard';
-import { Match } from '../arbiter.js';
+import { Match, normalizeConfig } from '../arbiter.js';
 import { BASELINE } from '../../shared/server/engines.js';
 
 const spec = { command: process.execPath, args: [BASELINE] };
@@ -107,6 +107,39 @@ test('a clock with increments, a limit of its own for B, and the move cap', { ti
     assert.ok(r.verified);
     if (r.plies === 8) assert.equal(r.reason, 'adjudication');
   }
+});
+
+test('B plays under a limit of A\'s kind, whatever kind its own names', () => {
+  const { limits } = normalizeConfig({ limits: { kind: 'clock', baseMs: 60000, incMs: 600 }, limitsB: { kind: 'depth', depth: 3, baseMs: 30000 } });
+  assert.equal(limits.B.kind, 'clock');
+  assert.deepEqual([limits.B.baseMs, limits.B.incMs], [30000, 600]);
+});
+
+/** An engine that says hello and never moves. */
+const SLEEPER = `
+  const send = (m) => console.log(JSON.stringify(m));
+  require('readline').createInterface({ input: process.stdin }).on('line', (l) => {
+    const m = JSON.parse(l);
+    if (m.type === 'hello') send({ type: 'hello', protocol: 'jep', engine: { name: 'sleeper' }, rules: ['jieqi'], views: ['red', 'black'], features: [], options: [] });
+    else if (m.type === 'ping') send({ type: 'pong', id: m.id });
+    else if (m.type === 'quit') process.exit(0);
+  });`;
+
+test('an engine whose clock runs out loses on time, and spectators see the clocks', { timeout: 60000 }, async () => {
+  const m = new Match({
+    engines: [pair()[0], { id: 's', name: 'sleeper', spec: { command: process.execPath, args: ['-e', SLEEPER] }, options: {} }],
+    games: 2, concurrency: 2, openings: 'paired', limits: { kind: 'clock', baseMs: 2000, incMs: 500 }, graceMs: 100,
+  });
+  const seen = {};
+  m.on('move', ({ index }) => {
+    seen[index] = m.running.get(index).publicState().clocks;
+  });
+  await m.start();
+  assert.deepEqual(m.results.map((r) => [r.reason, r.winner]), [['time', 'A'], ['time', 'A']]);
+  assert.deepEqual(m.results.map((r) => r.plies), [1, 0], 'A moves first in the first game, the sleeper in the second');
+  assert.deepEqual(seen[0][0], [2000, 2000]);
+  assert.equal(seen[0][1][1], 2000, 'only the side that moved used time');
+  assert.ok(seen[0][1][0] > 500 && seen[0][1][0] <= 2500);
 });
 
 test('SPRT ends the match once it has decided', { timeout: 120000 }, async () => {

@@ -120,11 +120,13 @@ export class Searcher {
     this.nodes = 0;
     this.start = Date.now();
     this.lines = [];
+    this.answered = false;
   }
 
   tick() {
     this.nodes++;
-    if ((this.nodes & 1023) === 0) {
+    // The first iteration is always finished: there has to be a move to play.
+    if (this.answered && (this.nodes & 1023) === 0) {
       if (Date.now() > this.deadline || this.nodes > this.nodeLimit || (this.stopFlag && Atomics.load(this.stopFlag, 0) === 1)) {
         throw new Abort();
       }
@@ -151,6 +153,7 @@ export class Searcher {
         throw e;
       }
       best = report;
+      this.answered = true;
       this.onInfo(report);
       order = report.ranked.map((r) => r.move);
       if (Math.abs(report.value) === 1) break; // proven: deeper search cannot change it
@@ -293,7 +296,7 @@ export class Searcher {
   quiesce(pos, alpha, beta, qdepth, level) {
     this.tick();
     this.lines[level] = [];
-    const inJiang = generalInDanger(pos.board, pos.turn, pos.confined);
+    const inJiang = generalInDanger(pos.board, pos.turn);
     let best = -1;
     let moves;
     if (inJiang) {

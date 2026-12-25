@@ -176,7 +176,7 @@ The example is real output from the baseline engine on the starting position. Ca
 
 - `id`: any string. The engine copies it into every `info`, `move` and `resign` that belongs to this search.
 - `limits`: hard limits for this move. The engine MUST answer within `time_ms`, and SHOULD stop at `depth` or `nodes`.
-- `clock`: time left and increments. With a clock and no `time_ms`, the engine manages its own time.
+- `clock`: time left and increments. With a clock and no `time_ms`, the engine manages its own time. Where more time is added after a fixed number of moves, `moves_to_go` says how many of them the side to move still has to make.
 - `candidates`: how many candidate moves to report; 0 if absent.
 - `infinite`: if `true`, search until `stop`, for analysis.
 

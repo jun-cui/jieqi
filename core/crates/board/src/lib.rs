@@ -41,3 +41,4 @@ pub use movegen::Moves;
 pub use moves::{Move, MoveList};
 pub use piece::{Piece, PieceType, Side};
 pub use point::Point;
+pub use safety::JiangPoints;

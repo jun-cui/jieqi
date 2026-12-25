@@ -17,6 +17,7 @@ import {
   UNKNOWN, SecureStream, uniformInt,
 } from 'jieqi-standard';
 import { forkGame, NARROWER, sideLabel } from './jieqi.js';
+import { timeResult } from './clock.js';
 
 let nextId = 1;
 
@@ -68,7 +69,7 @@ export class AnalysisTree {
     const attach = (n, k) => {
       for (const a of byAfter.get(k) ?? []) {
         if (a.comment) n.comment = n.comment ? `${n.comment}\n${a.comment}` : a.comment;
-        if (a.time_ms !== undefined || a.clock) n.timing = { time_ms: a.time_ms, clock: a.clock };
+        if (a.time_ms !== undefined || a.clock) n.timing = { time_ms: a.time_ms, clock: a.clock, control: record.tags?.time_control };
         // An annotation's score is for the side to move before the annotated move, so it belongs to the parent.
         if (a.score && n.parent) {
           n.parent.evals[a.visibility || record.view] = { score: a.score, depth: a.depth ?? null, line: a.line ?? [], source: 'record' };
@@ -333,7 +334,9 @@ export class AnalysisTree {
     const start = this.start.clone();
     const game = new Game(start, { rules: this.rules.id });
     for (const n of line) game.play(n.entry.code);
-    if (!game.result && this.meta.result && this.sameAsLoaded()) {
+    const lost = game.result ? null : timeResult(line.at(-1) ?? this.root);
+    if (lost) game.end(lost.outcome, lost.reason);
+    else if (!game.result && this.meta.result && this.sameAsLoaded()) {
       const { outcome, reason, by, note } = this.meta.result;
       game.result = { outcome, reason, ...(by ? { by } : {}), ...(note ? { note } : {}) };
     }
@@ -349,6 +352,10 @@ export class AnalysisTree {
     const nodes = [this.root, ...line];
     nodes.forEach((n, k) => {
       if (includeComments && n.comment) annotations.push({ after: k, visibility: view, comment: n.comment });
+      if (k && n.timing) {
+        const { time_ms, clock } = n.timing;
+        annotations.push({ after: k, visibility: view, ...(time_ms === undefined ? {} : { time_ms }), ...(clock ? { clock } : {}) });
+      }
       if (includeEvals && k < line.length) {
         // The evaluation of the position after k moves annotates move k + 1 (spec 5, section 3.6).
         for (const [v, ev] of Object.entries(n.evals)) {
@@ -361,8 +368,11 @@ export class AnalysisTree {
         }
       }
     });
+    const control = nodes.map((n) => n.used?.control ?? n.timing?.control).findLast(Boolean);
     // createRecord keeps the annotations whose visibility the view may see.
-    const record = createRecord(game, { view, tags: { ...this.meta.tags, ...tags }, shuffle, annotations });
+    const record = createRecord(game, {
+      view, tags: { ...this.meta.tags, ...(control ? { time_control: control } : {}), ...tags }, shuffle, annotations,
+    });
     const check = validateRecord(record);
     if (!check.ok) {
       const err = new TreeError(check.errors[0]);

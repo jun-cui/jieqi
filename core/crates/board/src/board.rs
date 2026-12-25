@@ -4,7 +4,7 @@ use core::fmt;
 use core::hash::{Hash, Hasher};
 
 use crate::attacks::{
-    advisor_attacks, cannon_attacks, chariot_attacks, elephant_attacks, far_side, general_attacks,
+    advisor_attacks, cannon_attacks, chariot_attacks, elephant_attacks, general_attacks,
     horse_attackers, palace, soldier_attackers,
 };
 use crate::bitboard::Bitboard;
@@ -31,9 +31,6 @@ pub struct Board {
     generals: [Point; 2],
     turn: Side,
     key: u64,
-    /// Revealed Advisors stay in their palace and revealed Elephants on their own side of the
-    /// river, as under the `confined` modifier (rule 11).
-    confined: bool,
 }
 
 /// What [`Board::unmake_move`] needs to take a move back.
@@ -145,7 +142,6 @@ impl Board {
             generals: [const { Point::from_index(0).unwrap() }; 2],
             turn,
             key: if turn == Side::Black { zobrist::BLACK_TO_MOVE } else { 0 },
-            confined: false,
         };
         let mut revealed = [[0u8; PieceType::COUNT]; 2];
         for point in Point::all() {
@@ -257,50 +253,36 @@ impl Board {
         self.codes[point.index()]
     }
 
-    /// Whether revealed Advisors stay in their palace and revealed Elephants on their own side
-    /// of the river, as under the `confined` modifier (rule 11). Dark pieces in those roles
-    /// always do (rule 3.3).
-    #[inline(always)]
-    pub const fn confined(&self) -> bool {
-        self.confined
-    }
-
-    /// Confines revealed Advisors and Elephants (the `confined` modifier), or frees them
-    /// (rules 4.2 and 4.3). A game sets this from its ruleset; moves keep it.
-    #[inline]
-    pub fn set_confined(&mut self, confined: bool) {
-        self.confined = confined;
-    }
-
-    /// The pieces of both sides that move as `piece_type` and can reach the other side's
-    /// palace: under the `confined` modifier no Advisor or Elephant can.
-    #[inline(always)]
-    pub(crate) fn far_movers(&self, piece_type: PieceType) -> Bitboard {
-        if self.confined { Bitboard::EMPTY } else { self.movers(piece_type) }
-    }
-
     /// The pieces of `side` that could capture on `point` under the movement rules (3 to 5) if
     /// exactly the points of `occupied` held pieces.
     #[inline]
     pub fn attackers(&self, point: Point, side: Side, occupied: Bitboard) -> Bitboard {
         let mut advisors = self.movers(PieceType::Advisor);
         if !palace(side).contains(point) {
-            // In the Advisor role, a dark piece is confined to the palace, and under the
-            // `confined` modifier a revealed one too.
-            advisors = if self.confined { Bitboard::EMPTY } else { advisors.minus(self.dark) };
-        }
-        let mut elephants = self.movers(PieceType::Elephant);
-        if self.confined && far_side(side).contains(point) {
-            elephants = Bitboard::EMPTY;
+            // In the Advisor role, a dark piece is confined to the palace.
+            advisors = advisors.minus(self.dark);
         }
         ((chariot_attacks(point, occupied) & self.movers(PieceType::Chariot))
             | (cannon_attacks(point, occupied) & self.movers(PieceType::Cannon))
             | (horse_attackers(point, occupied) & self.movers(PieceType::Horse))
-            | (elephant_attacks(point, occupied) & elephants)
+            | (elephant_attacks(point, occupied) & self.movers(PieceType::Elephant))
             | (advisor_attacks(point) & advisors)
             | (soldier_attackers(side, point) & self.movers(PieceType::Soldier))
             | (general_attacks(point) & self.movers(PieceType::General)))
             & self.side(side)
+    }
+
+    /// The key the board will have once [`make_move`](Board::make_move) has made `mv`, for looking
+    /// up what is known of a position before going there.
+    #[inline(always)]
+    pub fn key_after(&self, mv: Move, reveal: Option<PieceType>) -> u64 {
+        let (from, to) = (mv.from(), mv.to());
+        let moved = self.code(from);
+        self.key
+            ^ zobrist::BLACK_TO_MOVE
+            ^ zobrist::key(moved, from)
+            ^ zobrist::key(self.code(to), to)
+            ^ zobrist::key(moved.landed(reveal), to)
     }
 
     /// Makes `mv`. If the moving piece is dark, it is revealed as `reveal`; for a revealed piece
@@ -391,8 +373,7 @@ fn cannot_move(point: Point) -> ! {
 
 impl PartialEq for Board {
     fn eq(&self, other: &Board) -> bool {
-        // Everything else follows from these. `confined` is left out, as it is from the key: it
-        // is a rule of the game, not part of the position.
+        // Everything else follows from these.
         self.turn == other.turn && self.codes == other.codes
     }
 }

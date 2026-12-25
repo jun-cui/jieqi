@@ -30,29 +30,14 @@ export function glyph(side, type, style = 'traditional') {
   return (style === 'simplified' ? SIMPLIFIED : TRADITIONAL)[side][type] ?? '';
 }
 
-function arrowPath(x1, y1, x2, y2, w) {
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const len = Math.hypot(dx, dy);
-  if (len < 1) return '';
-  const ux = dx / len;
-  const uy = dy / len;
-  const px = -uy;
-  const py = ux;
-  const hl = Math.min(w * 2.6, len * 0.6);
-  const hw = w * 2.5;
-  const bx = x2 - ux * hl;
-  const by = y2 - uy * hl;
-  const pts = [
-    [x1 + (px * w) / 2, y1 + (py * w) / 2],
-    [bx + (px * w) / 2, by + (py * w) / 2],
-    [bx + (px * hw) / 2, by + (py * hw) / 2],
-    [x2, y2],
-    [bx - (px * hw) / 2, by - (py * hw) / 2],
-    [bx - (px * w) / 2, by - (py * w) / 2],
-    [x1 - (px * w) / 2, y1 - (py * w) / 2],
-  ];
-  return `M${pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join('L')}Z`;
+/**
+ * An arrow along the x axis, `len` long, its shaft `w` thick: the part of its width from `a` to the
+ * far edge, where -0.5 is one edge, the whole arrow, and 0.5 the other.
+ */
+function arrowPath(len, w, a = -0.5) {
+  const f = (x) => Number(x.toFixed(2));
+  const neck = f(len - Math.min(w * 2.6, len * 0.6));
+  return `M0,${f(a * w)}H${neck}V${f(a * w * 2.5)}L${f(len)},0L${neck},${f(w * 1.25)}V${f(w / 2)}H0Z`;
 }
 
 export class Board extends EventTarget {
@@ -273,7 +258,7 @@ export class Board extends EventTarget {
       g.append(s('path', { d, class: 'last' }));
     }
     const side = this.pos.turn;
-    if (generalInDanger(this.pos.board, side, this.pos.confined)) {
+    if (generalInDanger(this.pos.board, side)) {
       const gp = this.pos.board.indexOf(side * GENERAL);
       if (gp >= 0) {
         const [x, y] = this.xy(gp);
@@ -301,21 +286,19 @@ export class Board extends EventTarget {
     const g = this.gArrows;
     g.textContent = '';
     if (this.editMode || !this.pos) return;
-    for (const a of this.arrows) {
-      const [x1, y1] = this.xy(a.from);
-      const [x2, y2] = this.xy(a.to);
+    for (const { from, to, colors, width = 9.5 } of this.arrows) {
+      const [x1, y1] = this.xy(from);
+      const [x2, y2] = this.xy(to);
       const d = Math.hypot(x2 - x1, y2 - y1);
       if (d < 1) continue;
-      const ux = (x2 - x1) / d;
-      const uy = (y2 - y1) / d;
       // A one-point move is short: start it from the piece's middle so that the shaft shows.
       const start = d > U * 1.2 ? R * 0.5 : R * 0.1;
-      const end = this.pos.board[a.to] ? R * 0.55 : 4;
-      const w = a.width ?? 8;
-      g.append(s('path', {
-        d: arrowPath(x1 + ux * start, y1 + uy * start, x2 - ux * end, y2 - uy * end, w),
-        class: ['arrow', a.className ?? `c${a.color ?? 0}`],
-      }));
+      const len = d - start - (this.pos.board[to] ? R * 0.55 : 4);
+      const angle = (Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI;
+      // Each color is drawn over the rest of the width of those before it, so no gap shows between two.
+      g.append(s('g', { class: 'arrow', transform: `translate(${x1} ${y1}) rotate(${angle}) translate(${start} 0)` },
+        colors.length > 1 ? s('path', { d: arrowPath(len, width), class: 'edge' }) : null,
+        colors.map((c, i) => s('path', { d: arrowPath(len, width, i / colors.length - 0.5), class: c }))));
     }
   }
 
@@ -353,7 +336,7 @@ export class Board extends EventTarget {
 
   /**
    * Show a position.
-   * @param pos        a Position (only board, turn and confined are read)
+   * @param pos        a Position (only board and turn are read)
    * @param o.legal    the moves that may be played now (encoded), or [] for none
    * @param o.lastMove { from, to } to mark
    * @param o.slide    { from, to } to animate (the move just played)
@@ -373,7 +356,10 @@ export class Board extends EventTarget {
     this._drawArrows();
   }
 
-  /** Arrows: [{ from, to, color: 0..3 | className, width }]. */
+  /**
+   * Arrows, the first at the bottom: [{ from, to, colors, width }]. `colors` are classes of
+   * base.css, c0 to c3; an arrow with several has a stripe in each, inside a white edge.
+   */
   setArrows(arrows) {
     this.arrows = arrows ?? [];
     this._drawArrows();

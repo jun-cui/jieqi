@@ -2,3 +2,7 @@
 # This only affects builds inside this repository, not programs elsewhere that depend on it.
 [build]
 rustflags = ["-C", "target-cpu=native"]
+
+# cargo profile-build: Taida, built with a profile of its own search (engine/profile-build).
+[alias]
+profile-build = "run --quiet --package profile-build"

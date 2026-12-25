@@ -1,4 +1,4 @@
-# Creates train\.venv with PyTorch for the GPU of this machine, and builds the engines.
+# Creates train\.venv with PyTorch for the GPU of this machine, and builds the engine.
 #
 #   powershell -ExecutionPolicy Bypass -File train\setup.ps1            # AMD Radeon (ROCm), the default
 #   powershell -ExecutionPolicy Bypass -File train\setup.ps1 -Backend cuda
@@ -50,11 +50,13 @@ switch ($Backend) {
 }
 Step "installing PyTorch"
 & $py -m pip install -r (Join-Path $train "requirements.txt")
-Step "installing NumPy and ONNX"
+Step "installing NumPy"
 
-Write-Host "Building Jieqifish, JieqiZero and their training libraries"
+Write-Host "Building Taida and its training library"
 Push-Location $repo
-cmd /c "cargo build --release -p jieqifish -p jieqifish-loader -p jieqizero -p jieqizero-native 2>&1"
+# With these, train.cmd builds Taida with a profile of its own search, which makes it faster.
+cmd /c "rustup component add llvm-tools 2>&1"
+cmd /c "cargo build --release -p taida -p taida-loader 2>&1"
 $built = $LASTEXITCODE
 Pop-Location
 $LASTEXITCODE = $built
@@ -62,4 +64,4 @@ Step "building with cargo (is Rust installed?)"
 
 & $py -c "import torch; n = torch.cuda.device_count(); print('torch', torch.__version__); [print(f'  cuda:{i}', torch.cuda.get_device_name(i), round(torch.cuda.get_device_properties(i).total_memory / 2**30), 'GiB') for i in range(n)]; print('  no GPU: training runs on the CPU') if n == 0 else None"
 Step "loading PyTorch"
-Write-Host "Ready. Train Jieqifish with  .\train.cmd 3  or JieqiZero with  .\train.cmd 3 jieqizero  (hours; run it again to continue)"
+Write-Host "Ready. Train with  .\train.cmd 3  (hours; run it again to continue)"

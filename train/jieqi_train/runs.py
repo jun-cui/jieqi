@@ -1,13 +1,13 @@
 """A training run of any engine of this repository: its folder, the loop over generations, the
 matches that rate each generation, the strength chart, and installing the newest network where
-the GUI runs it. An engine takes part by subclassing Run (Jieqifish's is in ../jieqifish), and a
+the GUI runs it. An engine takes part by subclassing Run (Taida's is in ../taida), and a
 run's config.json says which engine it trains ("engine").
 
 Everything lives in `runs/<run>/`:
 
     config.json        settings; edit between sessions
     state.json         where the loop is; written atomically after every step
-    nets/gen-N.jnn     the network of generation N (gen-0000 is the first); .jzn for JieqiZero
+    nets/gen-N.jnn     the network of generation N (gen-0000 is the first)
     matches/           match results
     progress.html      the strength chart
     log.txt            everything the loop printed
@@ -265,8 +265,9 @@ class Run:
         c = self.config
         n = g + 1
         opponents = [(g, c["match_games"])]
-        if n % c["anchor_every"] == 0 and n - c["anchor_every"] >= 0 and n - c["anchor_every"] != g:
-            opponents.append((n - c["anchor_every"], c["anchor_games"]))
+        every = c["anchor_every"]
+        if every and n % every == 0 and 0 <= n - every != g:
+            opponents.append((n - every, c["anchor_games"]))
         for opponent, games in opponents:
             self.log(f"generation {n}: match against generation {opponent}, {games} games")
             result = self.play_generations(n, opponent, games, deadline)

@@ -54,7 +54,8 @@ export function normalizeConfig(c = {}) {
     openings: c.openings === 'random' ? 'random' : 'paired',
     seed: String(c.seed ?? '').trim(),
     rules: parseRuleset(String(c.rules || 'jieqi')).id,
-    limits: { ...shared, B: c.limitsB ? lim(c.limitsB, shared) : null },
+    // B's own limit is of the same kind as A's.
+    limits: { ...shared, B: c.limitsB ? { ...lim(c.limitsB, shared), kind: shared.kind } : null },
     maxMoves: int(c.maxMoves, 400, 2, 100000),
     sprt: c.sprt && Number.isFinite(Number(c.sprt.elo0)) && Number.isFinite(Number(c.sprt.elo1)) && Number(c.sprt.elo1) > Number(c.sprt.elo0)
       ? { elo0: Number(c.sprt.elo0), elo1: Number(c.sprt.elo1), alpha: 0.05, beta: 0.05 }
@@ -278,6 +279,8 @@ class GameRunner {
     this.names = Object.fromEntries(this.config.engines.map((e) => [e.key, e.name]));
     this.moves = [];
     this.clock = null;
+    this.clocks = null; // after each move, from the start: [red_ms, black_ms]
+    this.thinking = null; // when the search under way began
     this.transcript = match.transcripts ? (match.transcripts[index] = []) : null;
   }
 
@@ -296,7 +299,8 @@ class GameRunner {
       rules: this.config.rules,
       moves: this.moves.map((m) => m.pub),
       evals: this.moves.map((m) => m.ev),
-      clock: this.clock ? { red_ms: Math.round(this.clock[RED]), black_ms: Math.round(this.clock[BLACK]) } : null,
+      clocks: this.clocks,
+      thinkingMs: this.thinking === null ? 0 : Math.round(performance.now() - this.thinking),
     };
   }
 
@@ -356,6 +360,7 @@ class GameRunner {
     const kind = c.limits.kind;
     const mine = { [RED]: lim[this.redKey], [BLACK]: lim[this.blackKey] };
     this.clock = kind === 'clock' ? { [RED]: mine[RED].baseMs, [BLACK]: mine[BLACK].baseMs } : null;
+    this.clocks = this.clock ? [[this.clock[RED], this.clock[BLACK]]] : null;
     const annotations = [{ after: 0, visibility: 'public', comment: `Sealed shuffle ${this.shuffle.commitment}` }];
     const errors = [];
     const end = (outcome, reason, extra = {}) => {
@@ -386,13 +391,14 @@ class GameRunner {
         softMs = my.timeMs;
       } else {
         go.clock = {
-          red_ms: Math.max(0, Math.round(this.clock[RED])), black_ms: Math.max(0, Math.round(this.clock[BLACK])),
+          red_ms: this.clock[RED], black_ms: this.clock[BLACK],
           red_inc_ms: mine[RED].incMs, black_inc_ms: mine[BLACK].incMs,
         };
-        softMs = Math.max(0, this.clock[side]);
+        softMs = this.clock[side];
       }
       e.drain(() => true);
       const t0 = performance.now();
+      this.thinking = t0;
       e.send(go);
       let reply;
       try {
@@ -404,6 +410,7 @@ class GameRunner {
         break;
       }
       const spent = Math.round(performance.now() - t0);
+      this.thinking = null;
       if (this.aborted) break;
       const infos = e.drain((m) => m.type === 'info' && m.id === id);
       for (const er of e.drain((m) => m.type === 'error')) errors.push(`${name}: ${er.code} ${er.message}`);
@@ -457,9 +464,12 @@ class GameRunner {
       if (score) note.score = score;
       if (Number.isInteger(move.depth)) note.depth = move.depth;
       if (line?.length) note.line = line;
-      if (this.clock) note.clock = { red_ms: Math.max(0, Math.round(this.clock[RED])), black_ms: Math.max(0, Math.round(this.clock[BLACK])) };
+      if (this.clock) {
+        note.clock = { red_ms: this.clock[RED], black_ms: this.clock[BLACK] };
+        this.clocks.push([this.clock[RED], this.clock[BLACK]]);
+      }
       annotations.push(note);
-      this.match.emit('move', { index: this.index, move, clock: note.clock ?? null });
+      this.match.emit('move', { index: this.index, move });
 
       if (!game.result && reply.offer_draw === true) {
         const other = engines[-side];

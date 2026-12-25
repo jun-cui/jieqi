@@ -19,14 +19,15 @@
 .setup { max-width: 640px; margin: 8px auto 0; }
 .setup h1 { font-size: 20px; margin: 0 0 18px; font-weight: 650; }
 .form { display: grid; gap: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; }
-.field { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 12px; align-items: center; }
-.field > .lbl { color: var(--text-2); font-size: 13.5px; }
-.field .ctl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.field { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 12px; align-items: start; }
+.field > .lbl { color: var(--text-2); font-size: 13.5px; line-height: 32px; }
+.field .ctl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; min-height: 32px; }
 .field .ctl select { min-width: 0; }
 .field .ctl input[type='number'] { width: 110px; }
+.field .ctl .clock-fields input[type='number'] { width: 66px; }
 .field .ctl .vs { color: var(--text-3); font-size: 13px; }
 .field .ctl .unit { color: var(--text-3); font-size: 13px; }
-.field .hint { grid-column: 2; color: var(--text-3); font-size: 12.5px; margin-top: -8px; }
+.form > .hint { margin: -6px 0 0 122px; color: var(--text-3); font-size: 12.5px; }
 .engine-pick { display: flex; gap: 4px; align-items: center; flex: 1; min-width: 180px; }
 .engine-pick select { flex: 1; }
 .key { width: 22px; height: 22px; border-radius: 6px; display: inline-grid; place-items: center; font-size: 12px; font-weight: 700; color: #fff; flex: none; }
@@ -90,7 +91,8 @@
 .viewer .who .disc { width: 11px; height: 11px; border-radius: 50%; }
 .viewer .who .disc.red { background: var(--piece-red); }
 .viewer .who .disc.black { background: var(--piece-black); }
-.viewer .who .clock { margin-left: auto; font-variant-numeric: tabular-nums; }
+.viewer .who .clock { margin-left: auto; padding: 1px 8px; border-radius: 6px; color: var(--text); font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.viewer .who .clock.on { background: var(--active); color: var(--on-active); }
 .viewer .vnav { display: flex; align-items: center; justify-content: space-between; }
 .viewer .vnav .ply { color: var(--text-2); font-size: 13px; font-variant-numeric: tabular-nums; }
 .viewer .spark svg { display: block; width: 100%; height: 44px; }
@@ -125,7 +127,8 @@
   .top { gap: 8px; padding: 0 8px; }
   .top .status { display: none; }
   .field { grid-template-columns: 1fr; gap: 6px; }
-  .field .hint { grid-column: 1; margin-top: -2px; }
+  .field > .lbl { line-height: inherit; }
+  .form > .hint { margin-left: 0; }
   .page { padding: 14px 12px 30px; }
   .games .why, .games .t { display: none; }
 }

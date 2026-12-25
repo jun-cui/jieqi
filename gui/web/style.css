@@ -50,9 +50,19 @@
 .strip .who .disc.black { background: var(--piece-black); }
 .strip .who .name { overflow: hidden; text-overflow: ellipsis; }
 .strip.turn .who { color: var(--text); font-weight: 700; }
-.strip .engine-tag { font-weight: 600; font-size: 12px; color: var(--on-active); background: var(--active); padding: 1px 8px; border-radius: 99px; }
-.strip .pool { margin-left: auto; display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; overflow: hidden; }
+.strip .engine-tag { font-weight: 600; font-size: 12px; color: var(--on-active); background: var(--active); padding: 1px 8px; border-radius: 99px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.strip .pool { margin-left: auto; display: flex; align-items: center; gap: 6px; flex: none; }
 .strip .unknown-note { color: var(--text-3); font-size: 12px; white-space: nowrap; }
+/* The time a side has left: in color while it runs, plain when it comes from the record of a game. */
+.strip .clock {
+  margin-left: auto; flex: none; min-width: 70px; height: 26px; padding: 0 8px; border: 1px solid var(--line-2); border-radius: 6px;
+  background: var(--panel); color: var(--text); font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; cursor: pointer;
+}
+.strip .pool + .clock { margin-left: 2px; }
+.strip .clock.low { color: var(--bad); }
+.strip .clock.on { background: var(--active); border-color: var(--active); color: var(--on-active); }
+.strip .clock.on.low { background: var(--bad); border-color: var(--bad); color: #fff; }
+.strip .clock.past { border-color: transparent; background: none; color: var(--text-2); font-weight: 600; }
 
 .board-row { display: flex; gap: 8px; align-items: stretch; }
 .board-wrap { position: relative; flex: 1; min-width: 0; }
@@ -118,12 +128,22 @@
 
 /* ------------------------------------------------------------------ Engine panel */
 
-.slot { border-bottom: 1px solid var(--line); }
+.slot { border-bottom: 1px solid var(--line); container-type: inline-size; }
 .slot-head { display: flex; align-items: center; gap: 6px; padding: 10px 8px 8px 12px; }
 .slot-head .swatch { width: 10px; height: 10px; border-radius: 50%; flex: none; }
 .slot-head select { flex: 1; min-width: 0; height: 32px; font-weight: 600; }
 .slot-head .state { color: var(--text-3); font-size: 12px; white-space: nowrap; }
 .slot-head .state.busy { color: var(--text-2); }
+.slot-head .speed:not(:empty)::before { content: ' · '; }
+/* With several engines, the sides each one plays: lit while it does, and faded for a side that is another's. */
+.slot-head .plays svg { width: 18px; height: 18px; }
+.slot-head .plays:not(.mine) { opacity: 0.35; }
+.slot-head .plays:not(.mine):hover { opacity: 1; }
+.slot-head .plays + .plays { margin-left: -4px; }
+@container (max-width: 420px) {
+  .slot-head .state:has(.speed:not(:empty)) .verb { display: none; }
+  .slot-head .speed:not(:empty)::before { content: none; }
+}
 
 .breakdown { display: flex; flex-wrap: wrap; gap: 4px 10px; padding: 0 12px 8px; }
 .breakdown .chip-piece .v { font-weight: 600; color: var(--text); }
@@ -179,6 +199,11 @@
 .slot-options .opt-note.bad { color: var(--bad); }
 .slot-options .opt-foot { margin: 14px 2px 2px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--text-3); font-size: 11.5px; line-height: 1.5; }
 .slot-options .opt-foot .path { font-family: var(--mono); word-break: break-all; user-select: all; }
+
+/* The time the engine plays with. */
+.time-pop { width: 330px; padding: 4px 6px 6px; display: grid; gap: 12px; align-content: start; justify-items: start; }
+.time-pop .line { display: flex; align-items: center; gap: 8px; }
+.time-pop .opt-note { margin: 0; color: var(--text-3); font-size: 12.5px; }
 
 .net-menu { min-width: 260px; }
 .net-menu .menu-item.checked .label { font-weight: 600; }
@@ -295,6 +320,7 @@
 .engine-item .src { font-size: 11px; font-weight: 400; color: var(--text-3); border: 1px solid var(--line-2); border-radius: 99px; padding: 0 7px; white-space: nowrap; }
 .add-form { display: grid; gap: 8px; padding: 12px; border-radius: 8px; background: var(--panel-2); }
 .add-form .pick { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.add-form .pick.three { grid-template-columns: 1fr auto auto; }
 .add-form .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
 .add-form .more summary { cursor: pointer; color: var(--text-3); font-size: 12.5px; }
 .games-list { display: grid; gap: 2px; max-height: 60vh; overflow: auto; }
@@ -322,7 +348,11 @@
   .toolbar .icon-btn { width: 40px; }
   .toolbar .status { display: none; }
   .toolbar .sep { margin: 0 1px; }
-  .strip { padding: 0 28px 0 36px; }
+  .strip { padding: 0 28px 0 36px; gap: 6px; }
+  .strip .clock { min-width: 56px; padding: 0 4px; font-size: 14px; }
+  /* With a clock there is room only for the side's disc: the toolbar says who plays it. */
+  .strip:has(.clock:not(.hidden)) .who > :not(.disc) { display: none; }
+  .strip:has(.clock:not(.hidden)) .pool { gap: 3px; }
   .nav { margin: 0 28px 0 36px; }
   .board-row { gap: 4px; }
   .pct { width: 32px; }

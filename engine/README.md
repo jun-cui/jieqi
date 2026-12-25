@@ -1,14 +1,16 @@
-# Engines
+# Engine
 
-The Jieqi engines of jieqi.gg, and what they share.
+The Jieqi engine of jieqi.gg, and the kit it is built on.
 
 | Folder | Package | |
 |---|---|---|
-| [`jieqifish`](jieqifish) | `jieqifish` | Jieqifish: alpha-beta search with exact chance nodes for every reveal, and an efficiently updatable neural network (NNUE) trained by self-play alone |
-| [`jieqizero`](jieqizero) | `jieqizero` | JieqiZero: Monte Carlo tree search with exact chance nodes, guided by a transformer that values each identity a moving dark piece may have, trained by self-play from zero |
+| [`taida`](taida) | `taida` | Taida: alpha-beta search with exact chance nodes for every reveal, and an efficiently updatable neural network (NNUE) trained by self-play alone |
 | [`kit`](kit) | `jieqi-engine-kit` | What every engine here shares: the engine protocol (JEP) around a search, limits and clocks, games held by an arbiter, matches against other engines |
+| [`profile-build`](profile-build) | `profile-build` | `cargo profile-build`: builds Taida with a profile of its own search, which makes it [about 5% faster](taida/README.md#speed) |
 
 The GUI, the arena and the training loop know an engine only through JEP, so they run any program that speaks it.
+
+Taida also speaks UCI, in the dialect of Pikafish's Jieqi branch, for the hosts written for it: JieqiBox, jqe's match harness, the bots built on PikaJieQi. A host whose first line is `uci` gets UCI instead of JEP ([the kit](kit)); point such a host at the program and set `EvalFile` to a network, or leave it empty for the one beside the program. Going the other way, the [bridge](../bridge) runs the engines that speak only UCI in this repository's GUI and arena.
 
 ## Adding an engine
 

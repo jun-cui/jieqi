@@ -1,15 +1,11 @@
-// Helpers on top of jieqi-standard for the GUI: copies of games, the Xiangqi
-// setup, captured pieces, and moves written for people.
+// Helpers on top of jieqi-standard for the GUI: copies of games, captured
+// pieces, and moves written for people.
 
 import {
   Game, RED, BLACK, DARK, POOL_TYPES, TYPE_LETTERS, sideIndex, displayMove, parseMoveCode,
 } from 'jieqi-standard';
 
 export const VIEW_LABELS = { side: 'To move', red: 'Red', black: 'Black', public: 'Spectator', arbiter: 'Arbiter' };
-
-/** The Xiangqi setup, every piece revealed: under `jieqi+confined` (rule 11) the game is Xiangqi. */
-export const XIANGQI_JPS = 'rheagaehr/9/1c5c1/s1s1s1s1s/9/9/S1S1S1S1S/1C5C1/9/RHEAGAEHR r - - 0 1';
-export const XIANGQI_RULES = 'jieqi+confined';
 
 /** Which views may see what a view sees (spec 5, section 4.2). */
 export const NARROWER = {
@@ -21,6 +17,9 @@ export const NARROWER = {
 
 /** The type an identity's letter (A E H R C S) stands for, or 0. */
 export const typeOf = (letter) => POOL_TYPES.find((t) => TYPE_LETTERS[t] === letter) ?? 0;
+
+/** The sides by name, each with its label. */
+export const SIDES = { red: 'Red', black: 'Black' };
 
 /** "Red" or "Black". */
 export const sideLabel = (side) => (side === RED ? 'Red' : 'Black');

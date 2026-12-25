@@ -1,0 +1,12 @@
+[package]
+name = "profile-build"
+description = "Builds Taida with a profile of its own search, which makes it faster"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true

@@ -173,8 +173,9 @@ export class EngineSession extends EventTarget {
   }
 
   /**
-   * Search a position: { rules, position: {type:'position', view, start, moves}, candidates, infinite, limits, tag }.
-   * A running search is stopped first. Resolves with the engine's move message.
+   * Search a position: { rules, position: {type:'position', view, start, moves}, candidates, infinite, limits,
+   * clock }, where `clock` is a function giving the clocks (spec 7, section 9). A running search is stopped
+   * first. Resolves with the engine's move message.
    */
   analyze(req) {
     if (this.state === 'dead') return Promise.reject(new Error('the engine is not running'));
@@ -231,6 +232,8 @@ export class EngineSession extends EventTarget {
     const go = { type: 'go', id };
     if (req.infinite) go.infinite = true;
     if (req.limits) go.limits = req.limits;
+    // Read only now, so that waiting for the search before this one costs the engine no time.
+    if (req.clock) go.clock = req.clock();
     if (req.candidates) go.candidates = req.candidates;
     this.searchId = id;
     this.current = { ...req, id, startedAt: performance.now() };

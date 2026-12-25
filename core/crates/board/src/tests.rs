@@ -269,13 +269,51 @@ fn making_and_unmaking_moves_keeps_everything_consistent() {
         assert_same(board, &rebuilt.expect("legal play stays valid"));
         for &mv in moves {
             let reveal = board.is_dark(mv.from()).then_some(PieceType::Horse);
+            let key = board.key_after(mv, reveal);
             let undo = board.make_move(mv, reveal);
+            assert_eq!(board.key(), key);
             assert_eq!((undo.mv(), undo.key()), (mv, before.key()));
             assert_eq!(undo.is_reveal(), before.is_dark(mv.from()));
             assert_eq!(undo.captured(), before.piece(mv.to()));
             board.unmake_move(undo);
             assert_same(board, &before);
         }
+    });
+}
+
+#[test]
+fn attacked_points_are_those_with_attackers() {
+    random_games(4, 100, 200, |board, _| {
+        for side in Side::ALL {
+            let attacked = board.attacked_by(side);
+            for point in Bitboard::FULL {
+                let attackers = board.attackers(point, side, board.occupied());
+                assert_eq!(attacked.contains(point), attackers.any(), "{point}, {board:?}");
+            }
+        }
+    });
+}
+
+#[test]
+fn moves_that_give_jiang_are_known_beforehand() {
+    random_games(3, 200, 200, |board, moves| {
+        let points = board.jiang_points();
+        for &mv in moves {
+            let given = board.gives_jiang(mv, &points);
+            let dark = board.is_dark(mv.from());
+            let undo = board.make_move(mv, dark.then_some(PieceType::Horse));
+            let giving = board.giving_jiang(board.turn());
+            // Of a dark piece's move, only what it uncovers is known.
+            let giving = if dark { giving.without(mv.to()) } else { giving };
+            assert_eq!(given, giving.any(), "{mv}, leading to\n{board:?}");
+            board.unmake_move(undo);
+        }
+        let mut quiet = MoveList::new();
+        board.generate_quiet_jiang(&points, &mut quiet);
+        let expected =
+            |mv: &Move| board.piece(mv.to()).is_none() && board.gives_jiang(*mv, &points);
+        assert_eq!(quiet.len(), moves.iter().copied().filter(expected).count(), "{board:?}");
+        assert!(quiet.iter().all(|mv| expected(mv) && moves.contains(mv)));
     });
 }
 
@@ -302,34 +340,4 @@ fn every_way_of_asking_for_moves_agrees() {
         };
         assert_eq!(sorted(&split), sorted(moves));
     });
-}
-
-#[test]
-fn confined_advisors_and_elephants_move_as_in_xiangqi() {
-    // The Xiangqi setup, every piece revealed.
-    let mut b = board("rheagaehr/9/1c5c1/s1s1s1s1s/9/9/S1S1S1S1S/1C5C1/9/RHEAGAEHR r");
-    // Free, as in Jieqi (rules 4.2 and 4.3), each Advisor may also step out of the palace.
-    assert_eq!(b.legal_moves().len(), 46);
-    assert_eq!(moves(&b, "d0"), "c1 e1");
-    b.set_confined(true);
-    assert!(b.confined());
-    assert_eq!((b.legal_moves().len(), b.count_legal_moves()), (44, 44));
-    assert_eq!(moves(&b, "d0"), "e1");
-
-    // An Elephant on its bank of the river may not cross it, nor attack across it.
-    let mut b = board("5g3/9/9/9/9/2E6/9/9/9/3G5 r");
-    assert_eq!(moves(&b, "c4"), "a2 a6 e2 e6");
-    assert!(b.attackers(point("e6"), Side::Red, b.occupied()).contains(point("c4")));
-    b.set_confined(true);
-    assert_eq!(moves(&b, "c4"), "a2 e2");
-    assert!(b.attackers(point("e6"), Side::Red, b.occupied()).is_empty());
-    assert!(b.attackers(point("e2"), Side::Red, b.occupied()).contains(point("c4")));
-
-    // An Elephant revealed on the far bank can only go home, so it gives no jiang there.
-    let mut b = board("3g5/9/9/9/9/9/9/2e6/9/4G4 r");
-    assert!(b.is_under_jiang(Side::Red));
-    b.set_confined(true);
-    assert!(!b.is_under_jiang(Side::Red));
-    // On d0 it would face the other General.
-    assert_eq!(moves(&b, "e0"), "e1 f0");
 }

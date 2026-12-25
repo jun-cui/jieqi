@@ -37,8 +37,6 @@ export class Position {
     this.round = 1;
     /** Arbiter positions only: identity type of the dark piece on each point. */
     this.layout = null;
-    /** Revealed Advisors and Elephants move as in Xiangqi (the `confined` modifier, rule 11). */
-    this.confined = false;
   }
 
   static start() {
@@ -78,7 +76,6 @@ export class Position {
     p.limitCount = this.limitCount;
     p.round = this.round;
     p.layout = this.layout ? Int8Array.from(this.layout) : null;
-    p.confined = this.confined;
     return p;
   }
 
@@ -195,7 +192,7 @@ export class Position {
     }
     if (out.length === 0) {
       const waiting = -this.turn;
-      if (generalInDanger(b, waiting, this.confined)) {
+      if (generalInDanger(b, waiting)) {
         out.push(`${waiting === RED ? 'Red' : 'Black'} is not to move but its General is under jiang or faces the other General`);
       }
     }

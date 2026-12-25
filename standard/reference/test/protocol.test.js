@@ -49,6 +49,34 @@ test('a JEP session: hello, position, go, move, play, ping, stop, errors', async
   }
 });
 
+test('a clock lasts, and a move is played however little time there is', { timeout: 60000 }, async () => {
+  const e = new EngineProcess(ENGINE, { label: 'engine' });
+  // The answer to "go" here, and how long it took.
+  const go = async (start, message) => {
+    e.send({ type: 'position', view: 'public', start, moves: [] });
+    const began = performance.now();
+    e.send({ type: 'go', ...message });
+    const answer = await e.expect((m) => ['move', 'resign', 'error'].includes(m.type));
+    return { type: answer.type, ms: performance.now() - began };
+  };
+  try {
+    e.send({ type: 'hello', protocol: 'jep', host: { name: 'test' } });
+    await e.expect((m) => m.type === 'hello');
+    // Out of time before the first iteration is done.
+    const attacked = 'xxxxgxxxx/9/1x7/x1x1x1x2/9/S8/2X1X1XrX/1X5XE/9/XXXXGX2X r A2E1H2R2C1S4 a2e2h2r1c1s5 1 4';
+    for (const limits of [{ time_ms: 1 }, { nodes: 1 }]) assert.equal((await go(attacked, { limits })).type, 'move');
+    let left = 3000;
+    for (let made = 0; made < 40; made++) {
+      const { type, ms } = await go(START_JPS, { clock: { red_ms: Math.round(left), black_ms: 1 } });
+      assert.equal(type, 'move');
+      left -= ms;
+      assert.ok(left > 0, `out of time after ${made} moves`);
+    }
+  } finally {
+    await e.quit();
+  }
+});
+
 test('an arbiter position needs the layout field while there are dark pieces', async () => {
   const e = new EngineProcess(ENGINE, { label: 'engine' });
   try {

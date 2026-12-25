@@ -8,13 +8,11 @@ import {
 import { h, fill, toast } from '/shared/dom.js';
 import { icon } from '/shared/icons.js';
 import { glyph } from '/shared/board.js';
-import { XIANGQI_JPS, XIANGQI_RULES, sideLabel } from './jieqi.js';
+import { sideLabel } from './jieqi.js';
 
 const RULESETS = [
   ['jieqi', 'Jieqi'],
   ['jieqi+open-capture', 'Jieqi, captures told to both'],
-  ['jieqi+confined', 'Xiangqi movement (confined)'],
-  ['jieqi+open-capture+confined', 'Confined, captures told to both'],
 ];
 const TYPES = [GENERAL, 2, 3, 4, 5, 6, 7];
 
@@ -24,7 +22,6 @@ export class Editor {
     this.pos = pos.clone();
     this.pos.layout = null;
     this.rules = parseRuleset(rules).id;
-    this.pos.confined = this.rules.includes('confined');
     this.tool = null;
     this.autoPools = true;
     this.deal = app.tree.hasLayout;
@@ -36,7 +33,6 @@ export class Editor {
 
   changed() {
     if (this.autoPools) this.fillPools();
-    this.pos.confined = this.rules.includes('confined');
     this.app.renderBoard();
     this.render();
   }
@@ -105,12 +101,11 @@ export class Editor {
     this.changed();
   }
 
-  load(text, rules = this.rules) {
+  load(text) {
     try {
       const pos = Position.parse(text.trim(), { validate: false });
       pos.layout = null;
       this.pos = pos;
-      this.rules = rules;
       this.autoPools = false;
       this.changed();
     } catch (err) {
@@ -182,8 +177,7 @@ export class Editor {
       h('div', { class: 'line' }, h('span', { class: 'lbl' }, 'To move'), turn),
       h('div', { class: 'line' }, h('span', { class: 'lbl' }, 'Rules'), rules),
       h('div', { class: 'line' }, h('span', { class: 'lbl' }, 'Set up'),
-        h('button', { class: 'btn', onclick: () => this.load(START_JPS, 'jieqi') }, 'Jieqi'),
-        h('button', { class: 'btn', onclick: () => this.load(XIANGQI_JPS, XIANGQI_RULES) }, 'Xiangqi'),
+        h('button', { class: 'btn', onclick: () => this.load(START_JPS) }, 'Start'),
         h('button', { class: 'btn', onclick: () => this.load('4g4/9/9/9/9/9/9/9/9/4G4 r - - 0 1') }, 'Empty')),
       ...pools,
       h('label', { class: 'check' }, h('input', {

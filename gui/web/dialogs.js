@@ -1,10 +1,11 @@
 // Dialogs: settings, engines, saving a record, picking a game from a collection, keys.
 
-import { h, fill, dialog, segmented, api, toast, download } from '/shared/dom.js';
+import { h, fill, dialog, popover, segmented, clockFields, api, toast, download } from '/shared/dom.js';
 import { icon } from '/shared/icons.js';
 import { formatRecord } from 'jieqi-standard';
 import { VIEW_LABELS } from './jieqi.js';
 import { fileTime } from './engines.js';
+import { parseControl, formatControl } from './clock.js';
 
 const row = (label, hint, control) => h('div', { class: 'row' }, h('div', { class: 'label' }, label, hint ? h('small', {}, hint) : null), control);
 const check = (value, onChange) => h('input', { type: 'checkbox', checked: value, onchange: (e) => onChange(e.target.checked) });
@@ -26,7 +27,7 @@ export function openSettings(app) {
       row('Evaluation', 'Red’s expected score, or the engine’s score scale', segmented([['pct', '54.4%'], ['score', '+71']], s.evalStyle, (v) => set({ evalStyle: v }))),
       h('div', { class: 'section-title' }, 'Board'),
       row('Hidden pieces beside the board', 'What each side’s dark pieces can still be', check(s.pools, (v) => set({ pools: v }))),
-      row('Engine arrows', null, check(s.arrows, (v) => set({ arrows: v }))),
+      row('Engine arrows', 'Each engine’s best move; engines that agree share a striped one', check(s.arrows, (v) => set({ arrows: v }))),
       row('Legal moves of the selected piece', null, check(s.showLegal, (v) => set({ showLegal: v }))),
       row('Roles of dark pieces', 'A faint character on each dark piece', check(s.showRoles, (v) => set({ showRoles: v }))),
       row('Slide pieces', null, check(s.animate, (v) => set({ animate: v }))),
@@ -38,12 +39,55 @@ export function openSettings(app) {
   });
 }
 
+const USUAL_CLOCKS = [[60000, 0], [180000, 2000], [300000, 3000], [600000, 5000], [900000, 10000], [1800000, 20000]];
+
+/** The time the engine plays with: so much for each move, or a game clock for both sides. */
+export function openTime(app, anchor) {
+  const body = h('div', { class: 'time-pop' });
+  const note = (text) => h('p', { class: 'opt-note' }, text);
+  const eachMove = () => {
+    const unit = { time: 'ms', depth: 'plies', nodes: 'nodes' };
+    const { play } = app.settings;
+    const val = h('input', { type: 'number', min: 1, value: play.value, style: { width: '110px' } });
+    const kind = h('select', {}, ['time', 'depth', 'nodes'].map((k) => h('option', { value: k, selected: k === play.kind }, k[0].toUpperCase() + k.slice(1))));
+    const unitEl = h('span', { class: 'faint' }, unit[play.kind]);
+    const save = () => {
+      unitEl.textContent = unit[kind.value];
+      app.saveSettings({ play: { kind: kind.value, value: Math.max(1, Number(val.value) || 1) } });
+      app.timeChanged();
+    };
+    kind.onchange = () => {
+      val.value = { time: 2000, depth: 12, nodes: 1000000 }[kind.value];
+      save();
+    };
+    val.onchange = save;
+    return [h('div', { class: 'line' }, kind, val, unitEl), note('The engine may use this much for every move it plays. You have all the time you want.')];
+  };
+  const gameClock = () => {
+    const { baseMs, incMs } = parseControl(app.settings.clock.control);
+    return [
+      clockFields(baseMs, incMs, USUAL_CLOCKS, (base, inc) => app.setClock({ control: formatControl(base, inc) })),
+      note('Each side has this much for the whole game, and every move adds the increment. The clocks run while the engine plays a side, yours from the first move on; whoever runs out of time loses.'),
+      h('button', { class: 'btn', title: 'Both sides get the full time again, from the position on the board', onclick: () => app.restartClocks() }, icon('restart'), 'Restart the clocks'),
+    ];
+  };
+  const draw = () => fill(body,
+    segmented([[false, 'Each move'], [true, 'Game clock']], app.settings.clock.on, (on) => {
+      app.setClock({ on });
+      draw();
+    }),
+    app.settings.clock.on ? gameClock() : eachMove());
+  draw();
+  popover(anchor, body, { align: 'center' });
+}
+
 /** What an engine runs with: its build, and for one of this repository's engines the network beside it, or none. */
 function engineFacts(e) {
   if (e.source === 'builtin') return 'the standard’s small engine, built in';
   return [
     e.modified ? `built ${fileTime(e.modified)}` : 'program not found',
     e.ours ? (e.bundled ? `network ${e.bundled.description}` : 'no network beside it') : '',
+    e.protocol === 'uci' ? 'UCI, through the bridge' : '',
   ].filter(Boolean).join(' · ');
 }
 
@@ -85,6 +129,9 @@ export function openEngines(app) {
   draw();
   const command = h('input', { placeholder: 'The program, such as C:\\engines\\my-engine.exe' });
   const name = h('input', { placeholder: 'Name' });
+  const protocol = h('select', { title: 'The protocol the program speaks' },
+    h('option', { value: 'jep' }, 'JEP'),
+    h('option', { value: 'uci' }, 'UCI (Pikafish Jieqi)'));
   const args = h('input', { placeholder: 'Arguments' });
   const cwd = h('input', { placeholder: 'Working folder' });
   // A program chosen by browsing is named after its folder unless a name is typed.
@@ -109,10 +156,11 @@ export function openEngines(app) {
     onclick: async () => {
       add.disabled = true;
       try {
-        const res = await api('/api/engines/add', { name: name.value || suggested, command: command.value, args: args.value, cwd: cwd.value });
+        const res = await api('/api/engines/add', { name: name.value || suggested, command: command.value, args: args.value, cwd: cwd.value, protocol: protocol.value });
         app.engines = res.engines;
         app.enginesChanged();
         name.value = command.value = args.value = cwd.value = '';
+        protocol.value = 'jep';
         suggested = '';
         name.placeholder = 'Name';
         draw();
@@ -128,12 +176,12 @@ export function openEngines(app) {
     title: 'Engines',
     wide: true,
     body: h('div', {},
-      h('p', { class: 'faint', style: { margin: '0 0 6px' } }, 'Every folder in engines/ with an engine in it is found by itself, and so is the latest build (target/release). A new build or network is picked up while the app runs.'),
+      h('p', { class: 'faint', style: { margin: '0 0 6px' } }, 'Every folder in engines/ with an engine in it is found by itself. A new build or network is picked up while the app runs. A UCI Jieqi engine (AB-JChess, jqe, Pikafish’s Jieqi branches) runs through the bridge.'),
       list,
       h('div', { class: 'add-form' },
         h('div', { class: 'section-title', style: { margin: '0 0 2px' } }, 'Add another program'),
         h('div', { class: 'pick' }, command, browse),
-        h('div', { class: 'pick' }, name, add),
+        h('div', { class: 'pick three' }, name, protocol, add),
         more)),
   });
 }

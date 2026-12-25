@@ -50,6 +50,23 @@ export function fill(el, ...children) {
   return el;
 }
 
+/**
+ * Give an element these children in this order, without touching those already in place. An open
+ * dropdown, the focus, or a click that is only half done is lost when its element is taken off the
+ * page, even if it is put back at once, so what is drawn again and again is drawn with this.
+ */
+export function arrange(el, ...children) {
+  const want = children.flat(Infinity).filter(Boolean);
+  const keep = new Set(want);
+  for (const c of [...el.childNodes]) if (!keep.has(c)) c.remove();
+  let at = el.firstChild;
+  for (const c of want) {
+    if (c === at) at = at.nextSibling;
+    else el.insertBefore(c, at);
+  }
+  return el;
+}
+
 // ------------------------------------------------------------------ Requests
 
 export async function api(path, body, method) {
@@ -90,6 +107,7 @@ export function closePopover() {
   if (!openPop) return;
   const p = openPop;
   openPop = null;
+  p.size.disconnect();
   p.el.remove();
   document.removeEventListener('pointerdown', p.outside, true);
   document.removeEventListener('keydown', p.key, true);
@@ -102,20 +120,27 @@ export function closePopover() {
  * Closes on Escape, on a click outside, or when another one opens.
  */
 export function popover(anchor, content, { align = 'start', onClose, className = '', modal = false } = {}) {
+  // Measured first: the anchor may be in the popover that closes for this one.
+  const rect = anchor instanceof Element ? anchor.getBoundingClientRect() : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y };
   closePopover();
   const el = h('div', { class: ['pop', className], role: 'dialog' }, content);
   document.body.append(el);
-  const rect = anchor instanceof Element ? anchor.getBoundingClientRect() : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y };
-  const w = el.offsetWidth;
-  const hgt = el.offsetHeight;
-  let x = align === 'end' ? rect.right - w : align === 'center' ? (rect.left + rect.right) / 2 - w / 2 : rect.left;
-  let y = rect.bottom + 6;
-  if (y + hgt > innerHeight - 8) y = Math.max(8, rect.top - hgt - 6);
-  x = Math.max(8, Math.min(x, innerWidth - w - 8));
-  el.style.left = `${x}px`;
-  el.style.top = `${y}px`;
+  const place = () => {
+    const w = el.offsetWidth;
+    const hgt = el.offsetHeight;
+    const x = align === 'end' ? rect.right - w : align === 'center' ? (rect.left + rect.right) / 2 - w / 2 : rect.left;
+    let y = rect.bottom + 6;
+    if (y + hgt > innerHeight - 8) y = Math.max(8, rect.top - hgt - 6);
+    el.style.left = `${Math.max(8, Math.min(x, innerWidth - w - 8))}px`;
+    el.style.top = `${y}px`;
+  };
+  place();
+  // Its content may change, and its size with it.
+  const size = new ResizeObserver(place);
+  size.observe(el);
   const p = {
     el,
+    size,
     onClose,
     close: () => closePopover(),
     outside: (e) => {
@@ -249,6 +274,33 @@ export function optionControl(o, value, set) {
   return h('input', { type: 'text', value: value ?? '', style: { width: '180px' }, onchange: (e) => set(e.target.value) });
 }
 
+/**
+ * The fields of a game clock: minutes and seconds for the whole game, seconds added by every move,
+ * and usual clocks to pick from ([[baseMs, incMs]]). `set(baseMs, incMs)` gets each new clock.
+ */
+export function clockFields(baseMs, incMs, usual, set) {
+  const input = (title) => h('input', { type: 'number', min: 0, step: 'any', title, onchange: () => take(read()) });
+  const [min, sec, inc] = [input('Minutes for the game'), input('Seconds for the game'), input('Seconds added by every move')];
+  const read = () => [
+    Math.max(1000, Math.round((Number(min.value) || 0) * 60000 + (Number(sec.value) || 0) * 1000)),
+    Math.max(0, Math.round((Number(inc.value) || 0) * 1000)),
+  ];
+  const picks = usual.map((c) => h('button', { onclick: () => take(c) }, clockLabel(...c)));
+  const show = ([base, add]) => {
+    min.value = Math.floor(base / 60000);
+    sec.value = (base % 60000) / 1000;
+    inc.value = add / 1000;
+    picks.forEach((b, i) => b.classList.toggle('on', usual[i][0] === base && usual[i][1] === add));
+  };
+  const take = (clock) => {
+    show(clock);
+    set(...clock);
+  };
+  show([baseMs, incMs]);
+  const unit = (text) => h('span', { class: 'unit' }, text);
+  return h('div', { class: 'clock-fields' }, min, unit('min'), sec, unit('s +'), inc, unit('s a move'), h('div', { class: 'picks' }, picks));
+}
+
 /** Download text as a file. */
 export function download(name, text, type = 'application/json') {
   const url = URL.createObjectURL(new Blob([text], { type }));
@@ -265,6 +317,22 @@ export function formatNodes(n) {
   if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M`;
   if (n >= 1e3) return `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}K`;
   return String(Math.round(n));
+}
+
+/** The time left on a clock: "9:58", "1:02:03", and tenths in the last ten seconds, "0:07.4". */
+export function formatClock(ms) {
+  const t = Math.max(0, ms);
+  if (t < 10000) return `0:0${(Math.floor(t / 100) / 10).toFixed(1)}`;
+  const two = (n) => String(n).padStart(2, '0');
+  const s = Math.floor(t / 1000);
+  const m = Math.floor(s / 60);
+  return m < 60 ? `${m}:${two(s % 60)}` : `${Math.floor(m / 60)}:${two(m % 60)}:${two(s % 60)}`;
+}
+
+/** A game clock in words: "10 min + 5 s", "30 s + 0.3 s", "5 min". */
+export function clockLabel(baseMs, incMs) {
+  const base = baseMs >= 60000 && baseMs % 30000 === 0 ? `${baseMs / 60000} min` : `${baseMs / 1000} s`;
+  return incMs ? `${base} + ${incMs / 1000} s` : base;
 }
 
 export function formatMs(ms) {

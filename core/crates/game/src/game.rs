@@ -78,8 +78,7 @@ pub struct Game {
 
 impl Game {
     /// A game from `start`.
-    pub fn new(mut start: Position, rules: Ruleset) -> Game {
-        start.set_confined(rules.confined);
+    pub fn new(start: Position, rules: Ruleset) -> Game {
         Game {
             rules,
             position: start.clone(),
