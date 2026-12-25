@@ -912,12 +912,14 @@ mod tests {
     #[test]
     fn a_match_plays_out_with_different_parameters_and_limits() {
         let net = Arc::new(Network::zero());
-        let settings = match_settings();
-        let (result, corrected) = play_match(net.clone(), net, &settings, None).unwrap();
+        let play = |settings| play_match(net.clone(), net.clone(), &settings, None).unwrap();
+        let (result, corrected) = play(match_settings());
         assert_eq!(result.wdl.iter().sum::<u64>(), 4);
         assert_eq!(result.pentanomial.iter().sum::<u64>(), 2);
         assert_eq!(corrected.pairs, 2);
-        // The zero network judges every position even, so there is no luck to take out.
+        // The zero network judges every position even, so there is no luck to take out until a
+        // reveal could mate. In the first two moves none can.
+        let (result, corrected) = play(MatchSettings { max_plies: 2, ..match_settings() });
         let score = corrected.summary()["score"].as_f64().unwrap();
         assert!((score - result.score()).abs() < 1e-9, "{score} against {}", result.score());
     }
