@@ -56,7 +56,8 @@ impl<T: Plain> Memory<T> {
     }
 
     /// Whether other processes can share the value.
-    pub fn is_shared(&self) -> bool {
+    #[cfg(test)]
+    fn is_shared(&self) -> bool {
         !matches!(self.0, Home::Own(_))
     }
 }

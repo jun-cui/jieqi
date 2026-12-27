@@ -1,4 +1,5 @@
-// The game clock (rule 8.7): a total time for each side, and an increment for every move it makes.
+// The time an engine may think: a limit for each move, or the game clock (rule 8.7), a total time
+// for each side and an increment for every move it makes.
 //
 // Time belongs to the moves, so it is kept in the game tree: a node has what both sides had left
 // after its move (`timing`), and what its side to move has used there so far (`used`). Going back
@@ -8,7 +9,8 @@
 // for the game and 5 a move. Times count only under the control they were measured under, so under
 // another one both sides start with its full time.
 
-import { RED, sideName } from 'jieqi-standard';
+import { sideName, winFor } from 'jieqi-standard';
+import { clockLabel, formatMs, formatNodes } from 'jieqi-shared/web/text.js';
 
 /** The time for the game and the increment of a time control, in ms; null if it is not one. */
 export function parseControl(text) {
@@ -17,6 +19,21 @@ export function parseControl(text) {
 }
 
 export const formatControl = (baseMs, incMs) => `${baseMs / 1000}+${incMs / 1000}`;
+
+/** The limits of each move by the settings `play` and `clock`; null on the clock, when the engine divides its time up itself. */
+export function limitsOf({ play: { kind, value }, clock }) {
+  if (clock.on) return null;
+  return { [{ time: 'time_ms', depth: 'depth', nodes: 'nodes' }[kind]]: value };
+}
+
+/** The time an engine plays with, by the same settings: "5.0s a move", or the game clock, "10 min + 5 s". */
+export function timeLabel({ play: { kind, value }, clock }) {
+  if (clock.on) {
+    const { baseMs, incMs } = parseControl(clock.control);
+    return clockLabel(baseMs, incMs);
+  }
+  return { time: `${formatMs(value)} a move`, depth: `depth ${value}`, nodes: `${formatNodes(value)} nodes a move` }[kind];
+}
 
 const moverKey = (node) => `${sideName(node.game.position.turn)}_ms`;
 const usedAt = (node, control) => (node.used && node.used.control === control ? node.used.ms : 0);
@@ -44,7 +61,7 @@ export function timesAt(node) {
 export function timeResult(node, control = node.used?.control) {
   const used = usedAt(node, control);
   if (!used || leftBefore(node, control)[moverKey(node)] > used) return null;
-  return { outcome: node.game.position.turn === RED ? 'black-win' : 'red-win', reason: 'time' };
+  return { outcome: winFor(-node.game.position.turn), reason: 'time' };
 }
 
 export class GameClock {

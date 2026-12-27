@@ -58,13 +58,7 @@ const fn pairs() -> ([[Reach; Point::COUNT]; ATTACKER_KINDS], usize) {
     while kind < ATTACKER_KINDS {
         let mut from = 0;
         while from < Point::COUNT {
-            let (mut points, mut to) = (0u128, 0);
-            while to < Point::COUNT {
-                if reaches(kind, from, to) {
-                    points |= 1 << to;
-                }
-                to += 1;
-            }
+            let points = reach(kind, Point::from_index(from).unwrap());
             table[kind][from] = Reach { points, first: pairs };
             pairs += points.count_ones();
             from += 1;
@@ -72,6 +66,41 @@ const fn pairs() -> ([[Reach; Point::COUNT]; ATTACKER_KINDS], usize) {
         kind += 1;
     }
     (table, pairs as usize)
+}
+
+/// The points a Red piece of `kind` on `from` attacks on some board.
+const fn reach(kind: usize, from: Point) -> u128 {
+    let Some(role) = role(kind, from) else { return 0 };
+    let palace = palace(Side::Red);
+    let (mut points, mut index) = (0, 0);
+    while index < Point::COUNT {
+        let to = Point::from_index(index).unwrap();
+        let columns = to.column().abs_diff(from.column());
+        let rows = to.row().abs_diff(from.row());
+        let reaches = match role {
+            PieceType::General => columns + rows == 1 && palace.contains(from),
+            PieceType::Advisor => columns == 1 && rows == 1,
+            PieceType::Elephant => columns == 2 && rows == 2,
+            PieceType::Horse => columns + rows == 3 && columns != 0 && rows != 0,
+            PieceType::Chariot => columns + rows > 0 && (columns == 0 || rows == 0),
+            PieceType::Cannon => columns + rows > 1 && (columns == 0 || rows == 0),
+            PieceType::Soldier => {
+                columns + rows == 1 && (to.row() > from.row() || rows == 0 && from.row() >= 5)
+            }
+        };
+        let confined = matches!(role, PieceType::General)
+            || matches!(role, PieceType::Advisor) && kind == DARK;
+        if reaches && (!confined || palace.contains(to)) {
+            points |= 1 << index;
+        }
+        index += 1;
+    }
+    points
+}
+
+/// The type that a Red piece of `kind` on `from` moves as, if one can stand there.
+const fn role(kind: usize, from: Point) -> Option<PieceType> {
+    if kind == DARK { from.dark_role(Side::Red) } else { Some(PieceType::ALL[kind]) }
 }
 
 /// The groups of alike threat features, wherever the attacker stands.
@@ -83,51 +112,15 @@ pub const THREAT_GROUPS: usize = PieceType::COUNT * Point::COUNT * PER_PAIR;
 pub fn threat_groups() -> Vec<u32> {
     let mut groups = Vec::with_capacity(THREAT_FEATURES);
     for (kind, attackers) in REACH.iter().enumerate() {
-        for (from, reach) in attackers.iter().enumerate() {
-            let role = if kind == DARK { dark_role(from).unwrap_or(0) } else { kind };
+        for (from, reach) in Point::all().zip(attackers) {
+            let Some(role) = role(kind, from) else { continue };
             for to in Bitboard::from_bits(reach.points) {
-                let first = (role * Point::COUNT + to.index()) * PER_PAIR;
+                let first = (role.index() * Point::COUNT + to.index()) * PER_PAIR;
                 groups.extend(first as u32..(first + PER_PAIR) as u32);
             }
         }
     }
     groups
-}
-
-/// Whether a piece of `kind` on `from` attacks `to` on some board, as its own side sees the
-/// points (its home at the bottom).
-const fn reaches(kind: usize, from: usize, to: usize) -> bool {
-    const fn palace(point: usize) -> bool {
-        point / 9 <= 2 && point % 9 >= 3 && point % 9 <= 5
-    }
-    let (columns, rows) = ((to % 9).abs_diff(from % 9), (to / 9).abs_diff(from / 9));
-    match kind {
-        0 => columns + rows == 1 && palace(from) && palace(to),
-        1 => columns == 1 && rows == 1,
-        2 => columns == 2 && rows == 2,
-        3 => columns + rows == 3 && columns != 0 && rows != 0,
-        4 => columns + rows > 0 && (columns == 0 || rows == 0),
-        5 => columns + rows > 1 && (columns == 0 || rows == 0),
-        6 => columns + rows == 1 && (to > from + 1 || (from >= 45 && rows == 0)),
-        _ => match dark_role(from) {
-            Some(1) => reaches(1, from, to) && palace(to),
-            Some(role) => reaches(role, from, to),
-            None => false,
-        },
-    }
-}
-
-/// The type a dark piece on `from` moves as, if one can stand there.
-const fn dark_role(from: usize) -> Option<usize> {
-    match from {
-        0 | 8 => Some(4),
-        1 | 7 => Some(3),
-        2 | 6 => Some(2),
-        3 | 5 => Some(1),
-        19 | 25 => Some(5),
-        27 | 29 | 31 | 33 | 35 => Some(6),
-        _ => None,
-    }
 }
 
 /// No position has more attacks than this. A side has at most 15 pieces besides its General,
@@ -150,17 +143,6 @@ const MAX_ONTO: usize = 32;
 pub struct Threat(u32);
 
 impl Threat {
-    #[inline(always)]
-    const fn new(attacker: Point, side: Side, kind: usize, victim: Point, packed: u32) -> Threat {
-        Threat(
-            attacker.index() as u32
-                | (victim.index() as u32) << 7
-                | (side as u32) << 14
-                | (kind as u32) << 15
-                | packed << 18,
-        )
-    }
-
     /// The attacker's point.
     #[inline(always)]
     pub fn attacker(self) -> Point {
@@ -215,41 +197,68 @@ impl std::fmt::Debug for Threat {
     }
 }
 
-/// The side and kind of an attacked piece, as the bits above bit 18 hold them.
+/// The side and kind of an attacked piece, as a [`Threat`] holds them.
 #[inline(always)]
 fn victim_bits(piece: Piece) -> u32 {
     let kind = match piece {
         Piece::Dark(_) => 6,
         Piece::Revealed(_, piece_type) => piece_type.index() as u32 - 1,
     };
-    piece.side() as u32 | kind << 1
+    (piece.side() as u32 | kind << 1) << 18
 }
 
-/// What a piece that moves as `role` counts as when it attacks.
-#[inline(always)]
-const fn attacker_kind(role: PieceType, dark: bool) -> usize {
-    if dark { DARK } else { role.index() }
+/// A piece as it attacks others.
+#[derive(Clone, Copy)]
+struct Attacker {
+    point: Point,
+    side: Side,
+    /// The type it moves as.
+    role: PieceType,
+    dark: bool,
 }
 
-/// The same for the piece on an occupied point.
-#[inline(always)]
-fn bits_on(board: &Board, point: Point) -> u32 {
-    victim_bits(board.piece(point).expect("an occupied point"))
-}
+impl Attacker {
+    /// The piece on an occupied point.
+    #[inline(always)]
+    fn on(board: &Board, point: Point) -> Attacker {
+        let piece = board.piece(point).expect("an occupied point");
+        let role = board.moves_as(point).expect("an occupied point");
+        Attacker { point, side: piece.side(), role, dark: piece.is_dark() }
+    }
 
-/// The points a piece of `side` that moves as `role` attacks from `point` when the points of
-/// `occupied` hold pieces.
-#[inline(always)]
-fn attacks(role: PieceType, side: Side, dark: bool, point: Point, occupied: Bitboard) -> Bitboard {
-    match role {
-        PieceType::General => general_attacks(point),
-        PieceType::Advisor if dark => advisor_attacks(point) & palace(side),
-        PieceType::Advisor => advisor_attacks(point),
-        PieceType::Elephant => elephant_attacks(point, occupied),
-        PieceType::Horse => horse_attacks(point, occupied),
-        PieceType::Chariot => chariot_attacks(point, occupied),
-        PieceType::Cannon => cannon_attacks(point, occupied),
-        PieceType::Soldier => soldier_attacks(side, point),
+    /// The points it attacks when those of `occupied` hold pieces.
+    #[inline(always)]
+    fn attacks(self, occupied: Bitboard) -> Bitboard {
+        let point = self.point;
+        match self.role {
+            PieceType::General => general_attacks(point),
+            PieceType::Advisor if self.dark => advisor_attacks(point) & palace(self.side),
+            PieceType::Advisor => advisor_attacks(point),
+            PieceType::Elephant => elephant_attacks(point, occupied),
+            PieceType::Horse => horse_attacks(point, occupied),
+            PieceType::Chariot => chariot_attacks(point, occupied),
+            PieceType::Cannon => cannon_attacks(point, occupied),
+            PieceType::Soldier => soldier_attacks(self.side, point),
+        }
+    }
+
+    /// Its attack on a point, without the piece that stands there.
+    #[inline(always)]
+    fn onto(self, victim: Point) -> Threat {
+        let kind = if self.dark { DARK } else { self.role.index() };
+        Threat(
+            self.point.index() as u32
+                | (victim.index() as u32) << 7
+                | (self.side as u32) << 14
+                | (kind as u32) << 15,
+        )
+    }
+
+    /// Its attack on the piece on an occupied point.
+    #[inline(always)]
+    fn threat(self, board: &Board, victim: Point) -> Threat {
+        let piece = board.piece(victim).expect("an occupied point");
+        Threat(self.onto(victim).0 | victim_bits(piece))
     }
 }
 
@@ -259,61 +268,28 @@ fn attacks(role: PieceType, side: Side, dark: bool, point: Point, occupied: Bitb
 /// next to it, Elephants diagonally next to it).
 #[inline(always)]
 fn touching(board: &Board, point: Point, occupied: Bitboard, through: bool) -> Bitboard {
-    let chariots = board.movers(PieceType::Chariot);
-    let cannons = board.movers(PieceType::Cannon);
-    let horses = board.movers(PieceType::Horse);
-    let elephants = board.movers(PieceType::Elephant);
-    let soldiers = board.movers(PieceType::Soldier);
-    let mut advisors = board.movers(PieceType::Advisor);
-    if !(palace(Side::Red) | palace(Side::Black)).contains(point) {
-        // In the Advisor role a dark piece is confined to its palace.
-        advisors = advisors.minus(board.dark());
-    }
+    let [advisors, elephants, horses, chariots, cannons, soldiers] =
+        PieceType::IDENTITIES.map(|role| board.movers(role));
     let line = chariot_attacks(point, occupied);
+    let diagonal = advisor_attacks(point);
+    let [red, black] = Side::ALL.map(|side| soldier_attackers(side, point));
     let mut found = (line & chariots)
         | (cannon_attacks(point, occupied) & cannons)
         | (horse_attackers(point, occupied) & horses)
         | (elephant_attacks(point, occupied) & elephants)
-        | (advisor_attacks(point) & advisors)
-        | (soldier_attackers(Side::Red, point) & soldiers & board.side(Side::Red))
-        | (soldier_attackers(Side::Black, point) & soldiers & board.side(Side::Black))
+        | (diagonal & advisors)
+        | (red & soldiers & board.side(Side::Red))
+        | (black & soldiers & board.side(Side::Black))
         | (general_attacks(point) & board.movers(PieceType::General));
+    if !(palace(Side::Red) | palace(Side::Black)).contains(point) {
+        // In the Advisor role a dark piece is confined to its palace.
+        found = found.minus(diagonal & advisors & board.dark());
+    }
     if through {
-        found |= (line & cannons)
-            | (ORTHOGONAL[point.index()] & horses)
-            | (DIAGONAL[point.index()] & elephants);
+        // Soldiers of one side or the other come from every point next to it.
+        found |= (line & cannons) | ((red | black) & horses) | (diagonal & elephants);
     }
     found
-}
-
-/// The four orthogonal neighbors of every point: where the Horses stand whose leg it is.
-static ORTHOGONAL: [Bitboard; Point::COUNT] = neighbors(true);
-/// The four diagonal neighbors: where the Elephants stand whose eye it is.
-static DIAGONAL: [Bitboard; Point::COUNT] = neighbors(false);
-
-const fn neighbors(orthogonal: bool) -> [Bitboard; Point::COUNT] {
-    let mut table = [Bitboard::EMPTY; Point::COUNT];
-    let mut p = 0;
-    while p < Point::COUNT {
-        let (c, r) = ((p % 9) as i32, (p / 9) as i32);
-        let steps: [(i32, i32); 4] = if orthogonal {
-            [(0, 1), (0, -1), (1, 0), (-1, 0)]
-        } else {
-            [(1, 1), (1, -1), (-1, 1), (-1, -1)]
-        };
-        let mut bits = 0u128;
-        let mut i = 0;
-        while i < 4 {
-            let (nc, nr) = (c + steps[i].0, r + steps[i].1);
-            if nc >= 0 && nc < 9 && nr >= 0 && nr < 10 {
-                bits |= 1 << (nr * 9 + nc);
-            }
-            i += 1;
-        }
-        table[p] = Bitboard::from_bits(bits);
-        p += 1;
-    }
-    table
 }
 
 /// Every attack in a position, in no particular order.
@@ -357,13 +333,9 @@ impl ThreatList {
         let occupied = board.occupied();
         let targets = occupied.minus(generals(board));
         for point in occupied {
-            let piece = board.piece(point).expect("an occupied point");
-            let role = board.moves_as(point).expect("an occupied point");
-            let side = piece.side();
-            let dark = piece.is_dark();
-            let kind = attacker_kind(role, dark);
-            for victim in attacks(role, side, dark, point, occupied) & targets {
-                list.push(Threat::new(point, side, kind, victim, bits_on(board, victim)));
+            let attacker = Attacker::on(board, point);
+            for victim in attacker.attacks(occupied) & targets {
+                list.push(attacker.threat(board, victim));
             }
         }
         list
@@ -464,13 +436,9 @@ impl ThreatDelta {
 
         // The piece that leaves, and the one captured: all their attacks end.
         for point in [Some(from), captured.map(|_| to)].into_iter().flatten() {
-            let piece = board.piece(point).expect("an occupied point");
-            let role = board.moves_as(point).expect("an occupied point");
-            let side = piece.side();
-            let dark = piece.is_dark();
-            let kind = attacker_kind(role, dark);
-            for victim in attacks(role, side, dark, point, old) & old_targets {
-                self.remove(Threat::new(point, side, kind, victim, bits_on(board, victim)));
+            let attacker = Attacker::on(board, point);
+            for victim in attacker.attacks(old) & old_targets {
+                self.remove(attacker.threat(board, victim));
             }
         }
 
@@ -482,25 +450,21 @@ impl ThreatDelta {
         let affected =
             touching(board, from, old, true) | touching(board, to, new, captured.is_none());
         for point in (affected & old).minus(from_bit | to_bit) {
-            let piece = board.piece(point).expect("an occupied point");
-            let role = board.moves_as(point).expect("an occupied point");
-            let side = piece.side();
-            let dark = piece.is_dark();
-            let kind = attacker_kind(role, dark);
-            let before = attacks(role, side, dark, point, old) & old_targets;
-            let after = attacks(role, side, dark, point, new);
+            let attacker = Attacker::on(board, point);
+            let before = attacker.attacks(old) & old_targets;
+            let after = attacker.attacks(new);
             if after.contains(to) {
-                self.onto[self.n_onto as usize] = Threat::new(point, side, kind, to, 0);
+                self.onto[self.n_onto as usize] = attacker.onto(to);
                 self.n_onto += 1;
             }
             let after = after & new_targets;
             // Where the attacked point holds the same before and after, nothing changes; on
             // `from` and `to` it never does.
             for victim in before.minus(after) {
-                self.remove(Threat::new(point, side, kind, victim, bits_on(board, victim)));
+                self.remove(attacker.threat(board, victim));
             }
             for victim in after.minus(before) {
-                self.add(Threat::new(point, side, kind, victim, bits_on(board, victim)));
+                self.add(attacker.threat(board, victim));
             }
         }
         self.n_shared = self.n_added;
@@ -516,11 +480,12 @@ impl ThreatDelta {
         let us = board.turn();
         let occupied = (board.occupied() ^ Bitboard::of(from)) | Bitboard::of(to);
         let targets = occupied.minus(generals(board));
-        for victim in attacks(landed, us, false, to, occupied) & targets {
-            self.add(Threat::new(to, us, landed.index(), victim, bits_on(board, victim)));
+        let attacker = Attacker { point: to, side: us, role: landed, dark: false };
+        for victim in attacker.attacks(occupied) & targets {
+            self.add(attacker.threat(board, victim));
         }
         if landed != PieceType::General {
-            let bits = victim_bits(Piece::Revealed(us, landed)) << 18;
+            let bits = victim_bits(Piece::Revealed(us, landed));
             for i in 0..self.n_onto as usize {
                 self.add(Threat(self.onto[i].0 | bits));
             }
@@ -564,7 +529,8 @@ pub fn threat_features(perspective: Side, board: &Board, out: &mut [u32; MAX_THR
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jieqi_core::{MoveList, Moves, Position};
+    use jieqi_core::Position;
+    use jieqi_engine_kit::rng::Rng;
 
     fn sorted(list: &[Threat]) -> Vec<Threat> {
         let mut v = list.to_vec();
@@ -575,13 +541,7 @@ mod tests {
     /// Plays random games from `start` and checks every move's changes against the lists
     /// computed afresh. Returns the moves checked.
     fn check_random_games(start: &Position, games: u64, seed: u64) -> usize {
-        let mut rng = seed;
-        let mut next = move || {
-            rng ^= rng << 13;
-            rng ^= rng >> 7;
-            rng ^= rng << 17;
-            rng
-        };
+        let mut rng = Rng::new(seed);
         let mut moves_checked = 0;
         for _game in 0..games {
             let mut board = start.board().clone();
@@ -589,23 +549,20 @@ mod tests {
             // matter to the attacks, and the pools stay large enough for every reveal.
             let mut pools = start.pools();
             for _ply in 0..300 {
-                let mut moves = MoveList::new();
-                board.generate(Moves::All, &mut moves);
+                let moves = board.legal_moves();
                 if moves.is_empty() {
                     break;
                 }
                 // Captures more often than at random, so that the board empties.
                 let captures: Vec<Move> =
                     moves.iter().copied().filter(|m| board.piece(m.to()).is_some()).collect();
-                let mv = if !captures.is_empty() && next() % 3 == 0 {
-                    captures[next() as usize % captures.len()]
-                } else {
-                    moves[next() as usize % moves.len()]
-                };
+                let captures_now = !captures.is_empty() && rng.below(3) == 0;
+                let choice: &[Move] = if captures_now { &captures } else { &moves };
+                let mv = choice[rng.below(choice.len())];
                 let us = board.turn();
                 let reveal = board.is_dark(mv.from()).then(|| {
                     let pool = pools[us.index()];
-                    pool.iter().nth(next() as usize % pool.distinct() as usize).unwrap().0
+                    pool.iter().nth(rng.below(pool.distinct() as usize)).unwrap().0
                 });
                 let before = ThreatList::of(&board);
                 let landed = reveal.unwrap_or_else(|| board.moves_as(mv.from()).unwrap());
@@ -646,7 +603,7 @@ mod tests {
 
     #[test]
     fn deltas_agree_with_threats_computed_afresh() {
-        let checked = check_random_games(&Position::start(), 400, 0x1234_5678_9ABC_DEF0);
+        let checked = check_random_games(&Position::start(), 400, 1);
         assert!(checked > 50_000, "{checked}");
     }
 

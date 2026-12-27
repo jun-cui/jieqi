@@ -45,7 +45,7 @@ Two engines' parsers need care, both handled by `pad_reveals` in `engine.json` (
 | `position`, `play` | kept as a game of the standard's reference implementation, which checks every move (`bad-position`, `illegal-move`) |
 | `go` | `position fen <start> moves <the whole game>`, then `go` with `movetime`, `depth`, `nodes`, `wtime btime winc binc`, or `infinite`; `candidates` as `MultiPV` |
 | `stop`, `ping`, `quit` | `stop`; `isready`; `quit` |
-| `offer` | answered by the bridge: accepted when the engine's last score was 0.4 or less, as the engine kit does |
+| `offer` | answered by the bridge: accepted when the engine's last score in this game was 0.4 or less, as the engine kit does |
 
 | UCI, from the engine | JEP, to the host |
 |---|---|
@@ -53,6 +53,7 @@ Two engines' parsers need care, both handled by `pad_reveals` in `engine.json` (
 | `info … multipv k …` | `candidates` |
 | `info string …` | `info` with `text` |
 | `bestmove m` | `move`; `bestmove (none)` becomes `resign` |
+| its exit | `error` with code `internal`; then the bridge exits too, and says why on standard error |
 
 Scores: `ev` is the logistic of the engine's `cp`, `1 / (1 + e^(−cp / ev_scale))`. jqe and AB-JChess average their chance nodes in exactly this space with a scale of 430, which is therefore the default. Fitted to 40 games of each engine against itself at 100 ms a move (the scale that best predicts the result from moves 10 to 150), it comes out at 340 for jqe, 360 for Pikafish `jieqi_old`, 430 for pikajieqi-enhanced, 440 for AB-JChess and 510 for PikaJieQi: with 40 games, all of them within the noise of 430, which all five use. A `mate` score is an `ev` of 1 or 0, never a `kill`: it is not proven for every reveal.
 
@@ -98,15 +99,15 @@ Anything else, such as where the engine came from, is kept and ignored.
 node bridge/check.js --config engines/pikajieqi/engine.json --games 20 --rules jieqi+open-capture
 ```
 
-plays random games on seeded layouts with the reference implementation as the arbiter. After every move, and for every view, it sends the engine the game as the bridge would and reads back the position the engine holds (its `d` command): the board, the side to move and both pools must be exactly those of the view. Every tenth move the engine also searches, and its move must be legal. `--no-pad` and `--pad` override `pad_reveals`, to see what the padding is for.
+plays random games on seeded layouts with the reference implementation as the arbiter. After every move, and for every view, it sends the engine the game as the bridge would and reads back the position the engine holds (its `d` command): the board, the side to move and both pools must be exactly those of the view. Every tenth move the engine also searches, and its move must be legal. `--no-pad-reveals` and `--pad-reveals` override `pad_reveals`, to see what the padding is for.
 
 ## The engines
 
 None of them is part of this repository. Each was fetched at the commit below into `%USERPROFILE%\jieqi-opponents`, built there with MSYS2's GCC (UCRT64, statically linked), and only its program and network copied to `engines/<name>/`, which git ignores.
 
-| Folder | Engine | Source | Build | Licence |
+| Folder | Engine | Source | Build | License |
 |---|---|---|---|---|
-| `abjchess` | AB-JChess 20261215 ("AB JChess 2.1") | [lxsgx23/AB-JChess](https://github.com/lxsgx23/AB-JChess) at `a231caae`, network `abjchess-20261215.nnue` from the release zip | its `isa/build_tier.sh x86-64-avx512icl` with `-include wincompat.h`, as its own Windows release is built | GPL-3.0; the network has no licence: local use only |
+| `abjchess` | AB-JChess 20261215 ("AB JChess 2.1") | [lxsgx23/AB-JChess](https://github.com/lxsgx23/AB-JChess) at `a231caae`, network `abjchess-20261215.nnue` from the release zip | its `isa/build_tier.sh x86-64-avx512icl` with `-include wincompat.h`, as its own Windows release is built | GPL-3.0; the network has no license: local use only |
 | `jqe` | jqe 0.1, network `it014.jqn` | [devinokeefe/jieqi](https://github.com/devinokeefe/jieqi) at `331a6e61` | CMake, `-march=native`; Windows has no `aligned_alloc`, so the four aligned allocations go through `_aligned_malloc` and `_aligned_free` (a forced include and a word replaced, nothing else) | MIT |
 | `pikajieqi` | PikaJieQi, Mistboard's build | [brianhliou/pikafish-jieqi-wasm](https://github.com/brianhliou/pikafish-jieqi-wasm) branch `jieqi_old-mistboard` at `bcc83f88` | `make all ARCH=x86-64-bmi2 COMP=mingw` | GPL-3.0 |
 | `pikafish-jieqi-old` | Pikafish `jieqi_old` | [official-pikafish/Pikafish](https://github.com/official-pikafish/Pikafish) branch `jieqi_old` at `23b9466c` | the same | GPL-3.0 |
@@ -118,7 +119,9 @@ The three Pikafish builds evaluate by hand (`USE_NNUEEVAL` is 0): `make all`, un
 
 ```
 uci.js       the bridge: a JEP engine in front of a UCI engine
-dialect.js   the dialect: FEN and JPS, tokens and outcome codes, info and option lines, go
+engine.js    the UCI engine: how to run it (engine.json), its process, its start and end
+dialect.js   the dialect: FEN and JPS, moves and outcome codes, info lines, go
+options.js   UCI options as JEP options
 check.js     checks that an engine reads the dialect as the bridge writes it
 ```
 

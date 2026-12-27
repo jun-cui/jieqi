@@ -3,7 +3,7 @@
 use super::*;
 use crate::piece::Side;
 use crate::point::Point;
-use crate::zobrist::splitmix64;
+use crate::splitmix::splitmix64;
 
 fn at(column: i32, row: i32) -> Option<Point> {
     on_board(column, row).then(|| Point::new(column as usize, row as usize).unwrap())

@@ -1,26 +1,10 @@
-//! What a search is given, and what it reports, in the engine protocol's terms: an engine keeps
+//! When a search has to stop, and what it reports, in the engine protocol's terms: an engine keeps
 //! its own scores and lines internally and converts them to these.
 
-use jieqi_core::{Game, Layout, Move, PieceType, Position, Side, Undo, View};
+use jieqi_core::{Move, PieceType, Side};
 
-/// The root of a search.
-pub struct Root<'a> {
-    /// The view the position is known in: whose knowledge the pools are, and who will be told
-    /// the identities of dark pieces captured from here on.
-    pub view: View,
-    /// The position, as the searching side knows it.
-    pub position: &'a Position,
-    /// The layout, when the search takes the arbiter's view.
-    pub layout: Option<&'a Layout>,
-    /// The moves since the last capture or reveal, for the repetition rules.
-    pub stretch: &'a [Undo],
-    /// The whole game as the searching side knows it, when the root belongs to one: its start
-    /// and every move since, for engines that look further back than the stretch.
-    pub game: Option<&'a Game>,
-}
-
-/// When a search has to stop.
-#[derive(Clone, Copy, Debug, Default)]
+/// When a search has to stop, and what it has to find.
+#[derive(Clone, Debug, Default)]
 pub struct Limits {
     /// The deepest iteration.
     pub depth: Option<i32>,
@@ -34,6 +18,8 @@ pub struct Limits {
     pub infinite: bool,
     /// How many root moves to score exactly, with reveal breakdowns.
     pub candidates: usize,
+    /// The moves to choose from; all that are legal if there are none here.
+    pub only: Vec<Move>,
     /// The time is the move's own, not a clock's: what is left of it is not saved for later
     /// moves, so a search that can still change its mind may as well use all of it.
     pub fixed_time: bool,
@@ -93,15 +79,12 @@ pub struct Eval {
     /// A proven result: `n > 0` when the side to move wins within `n` of its own moves whatever
     /// is revealed, `-n` when it loses within `n` of the opponent's.
     pub kill: Option<i32>,
-    /// The probabilities of a win, a draw and a loss, for engines that estimate them; `ev` is
-    /// then win + ½ · draw.
-    pub wdl: Option<[f64; 3]>,
 }
 
 impl Eval {
-    /// An expected score, without a proof or win-draw-loss probabilities.
+    /// An expected score, without a proof.
     pub const fn ev(ev: f64) -> Eval {
-        Eval { ev, kill: None, wdl: None }
+        Eval { ev, kill: None }
     }
 }
 
@@ -125,11 +108,6 @@ pub struct Candidate {
     pub eval: Eval,
     /// The values of its outcomes, for a move by a dark piece, when the search worked them out.
     pub reveals: Vec<RevealEval>,
-    /// The values of the identities a captured dark piece may turn out to have, for a capture
-    /// whose disclosure the searching side will be told.
-    pub captures: Vec<RevealEval>,
-    /// How often an engine that samples explored the move.
-    pub visits: Option<u64>,
     /// The line it leads to, the move itself first.
     pub line: Vec<Move>,
 }

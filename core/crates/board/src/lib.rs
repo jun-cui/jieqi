@@ -31,6 +31,7 @@ mod moves;
 mod piece;
 mod point;
 mod safety;
+mod splitmix;
 #[cfg(test)]
 mod tests;
 mod zobrist;
@@ -42,3 +43,4 @@ pub use moves::{Move, MoveList};
 pub use piece::{Piece, PieceType, Side};
 pub use point::Point;
 pub use safety::JiangPoints;
+pub use splitmix::{mix64, splitmix64};

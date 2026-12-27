@@ -9,27 +9,23 @@ from .loader import MOVER, OPPONENT, PUBLIC, Batch, Loader
 from .model import LOGIT_PER_OUTPUT, OUT_SCALE, Nnue
 
 
-def differences(model: Nnue, net_path, loader: Loader, first: int, count: int):
+@torch.no_grad()
+def differences(model: Nnue, net_path, loader: Loader, first: int, count: int) -> tuple[np.ndarray, np.ndarray]:
     """The engine's integer network minus the float model, in units of the logit of the expected
     score, on `count` records from record `first`, each seen with each kind of knowledge; and
     the layer stack each was evaluated with."""
     device = next(model.parameters()).device
-    batch = Batch(count, loader.arch)
-    diffs, stacks = [], []
+    batch = Batch(count)
+    diffs, stacks = [np.zeros(0)], [np.zeros(0, dtype=np.int64)]
     for knowledge in (MOVER, OPPONENT, PUBLIC):
         loader.fill(first, knowledge, 0.0, batch)
-        n = batch.size
-        if n == 0:
-            continue
+        if batch.size == 0:
+            break
         inputs = batch.inputs()
-        with torch.no_grad():
-            out = model(*(torch.from_numpy(a).to(device) for a in inputs)).cpu().numpy()
-        engine = loader.engine_eval(net_path, first, knowledge, n).astype(np.float64) / OUT_SCALE
-        m = min(len(engine), n)
-        diffs.append((engine[:m] - out[:m]) * LOGIT_PER_OUTPUT)
-        stacks.append(inputs[-1][:m].copy())
-    if not diffs:
-        return np.zeros(0), np.zeros(0, dtype=np.int64)
+        out = model(*(t.to(device) for t in inputs)).cpu().numpy()
+        engine = loader.engine_eval(net_path, first, knowledge, batch.size) / OUT_SCALE
+        diffs.append((engine - out) * LOGIT_PER_OUTPUT)
+        stacks.append(inputs[-1].numpy().copy())
     return np.concatenate(diffs), np.concatenate(stacks)
 
 

@@ -6,8 +6,9 @@
 // name this server as its Host (which defeats DNS rebinding), and requests that
 // change something must come from this server's own pages (Origin).
 
-import { createServer, get } from 'node:http';
-import { readFile, stat } from 'node:fs/promises';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
 import { resolve, extname, join, sep } from 'node:path';
 import { networkInterfaces } from 'node:os';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
@@ -17,17 +18,16 @@ import { ROOT } from './files.js';
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.ico': 'image/x-icon',
-  '.woff2': 'font/woff2',
-  '.txt': 'text/plain; charset=utf-8',
-  '.webmanifest': 'application/manifest+json',
 };
+const MAX_BODY = 32 * 1024 * 1024;
+/** How many ports are tried, from the one asked for, while other programs have them. */
+const PORTS = 20;
+/** How long the first page may take to open before a server without one counts as idle. */
+const START_GRACE_MS = 30000;
 
+/** What a route throws to refuse a request: the HTTP status, and why, which the page shows. */
 export class HttpError extends Error {
   constructor(status, message) {
     super(message);
@@ -35,25 +35,12 @@ export class HttpError extends Error {
   }
 }
 
-export function sendJSON(res, value, status = 200) {
-  const body = JSON.stringify(value);
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-  res.end(body);
-}
-
-export async function readJSON(req, limit = 32 * 1024 * 1024) {
-  const chunks = [];
-  let size = 0;
-  for await (const c of req) {
-    size += c.length;
-    if (size > limit) throw new HttpError(413, 'request too large');
-    chunks.push(c);
-  }
-  if (!size) return {};
+/** What `action` gives. If it fails, what was asked for cannot be done, and its error says why (422). */
+export async function attempt(action) {
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  } catch {
-    throw new HttpError(400, 'the request is not JSON');
+    return await action();
+  } catch (err) {
+    throw err instanceof HttpError ? err : new HttpError(422, err.message);
   }
 }
 
@@ -65,153 +52,71 @@ export const pageFiles = (web) => [
 ];
 
 /** Whether a server of the app named `app` answers on `port` of this machine. */
-export function appRunning(port, app, timeoutMs = 1500) {
-  return new Promise((done) => {
-    const req = get({ host: '127.0.0.1', port, path: '/api/hello', timeout: timeoutMs, headers: { host: `127.0.0.1:${port}` } }, (res) => {
-      let body = '';
-      res.on('data', (d) => {
-        body += d;
-      });
-      res.on('end', () => {
-        try {
-          done(JSON.parse(body).app === app);
-        } catch {
-          done(false);
-        }
-      });
+export async function appRunning(port, app, timeoutMs = 1500) {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/hello`, {
+      headers: { connection: 'close' }, // a kept one could lead the next question to a server that is gone
+      signal: AbortSignal.timeout(timeoutMs),
     });
-    req.on('error', () => done(false));
-    req.on('timeout', () => {
-      req.destroy();
-      done(false);
-    });
-  });
-}
-
-function lanAddress() {
-  for (const list of Object.values(networkInterfaces())) {
-    for (const a of list ?? []) if (a.family === 'IPv4' && !a.internal) return a.address;
+    return (await res.json()).app === app;
+  } catch {
+    return false;
   }
-  return null;
 }
 
 /**
  * Start the server.
  * @param {object} o
  * @param {string} o.app             the app's name, answered at /api/hello
- * @param {number} o.port            preferred port; the next free one is used if it is taken
+ * @param {number} o.port            preferred port; the next free one is used if it is taken, any
+ *                                   free one for 0
  * @param {boolean} [o.lan]          also serve the local network, with a key
  * @param {Array<[string, string]>} o.statics   [url prefix, folder] pairs
- * @param {Function} [o.api]         async (req, res, url) => true if it answered
- * @param {Function} [o.onSocket]    (ws, req) => void for each WebSocket
- * @param {{idleMs: number, startGraceMs?: number, canExit?: Function, onExit?: Function}} [o.idle]
- *                                   exit when no page has been open for idleMs (after a grace
- *                                   period at the start, 20 s by default), if canExit allows it
- * @returns {Promise<{url, lanUrl?, port, existing?, broadcast, clients}>}
+ * @param {Object<string, Function>} [o.routes]  the API, by method and path ('POST /api/start'): each
+ *                                   route gets { body, query, req, res } and gives the JSON value to
+ *                                   answer with, or answers `res` itself
+ * @param {Function} [o.onSocket]    (ws) => void for each WebSocket
+ * @param {{idleMs: number, canExit?: Function}} [o.idle]
+ *                                   exit when no page has been open for idleMs, if canExit allows it
+ * @returns {Promise<{port, url, lanUrl?, existing?, broadcast?, close?}>}  `existing`: this app's
+ *                                   server was running at `url` already, and no other is started
  */
-export async function startAppServer({ app, port, lan = false, statics, api, onSocket, idle = null }) {
-  const key = lan ? randomBytes(12).toString('hex') : null;
+export async function startAppServer({ app, port: wanted, lan = false, statics, routes = {}, onSocket, idle = null }) {
+  const access = new Access(lan);
+  const sendFile = fileServer(statics);
   const clients = new Set();
-  let lastSeen = Date.now();
-  let actualPort = port;
+  let lastSeen = Date.now() + START_GRACE_MS;
 
-  const loopback = () => new Set([`127.0.0.1:${actualPort}`, `localhost:${actualPort}`, `[::1]:${actualPort}`]);
-  const cookieKey = (req) => /(?:^|;\s*)jieqi_key=([0-9a-f]+)/.exec(req.headers.cookie ?? '')?.[1];
-  const sameKey = (a) => !!a && a.length === key.length && timingSafeEqual(Buffer.from(a), Buffer.from(key));
-
-  /** null when the request may go on; otherwise why not. */
-  function refuse(req, url) {
-    const host = req.headers.host ?? '';
-    const local = loopback().has(host);
-    if (!local && !lan) return 'this server only answers on 127.0.0.1';
-    if (!local && !sameKey(cookieKey(req)) && !sameKey(url.searchParams.get('key'))) return 'open the address with its key, as the server printed it';
-    if (req.method !== 'GET' || req.headers.upgrade) {
-      const origin = req.headers.origin;
-      if (origin && origin !== `http://${host}`) return 'requests from other sites are refused';
-    }
-    return null;
-  }
-
-  const roots = statics.map(([prefix, dir]) => [prefix, resolve(dir)]);
-  async function serveStatic(res, pathname) {
-    for (const [prefix, dir] of roots) {
-      if (!pathname.startsWith(prefix)) continue;
-      let rel = pathname.slice(prefix.length);
-      if (rel === '' || rel.endsWith('/')) rel += 'index.html';
-      const file = resolve(dir, '.' + sep + rel);
-      if (file !== dir && !file.startsWith(dir + sep)) continue;
-      try {
-        const info = await stat(file);
-        if (!info.isFile()) continue;
-        const body = await readFile(file);
-        res.writeHead(200, {
-          'Content-Type': MIME[extname(file).toLowerCase()] ?? 'application/octet-stream',
-          'Cache-Control': 'no-cache',
-          'X-Content-Type-Options': 'nosniff',
-        });
-        res.end(body);
-        return true;
-      } catch {
-        // not in this folder; try the next
-      }
-    }
-    return false;
+  async function answer(req, res, url) {
+    const request = `${req.method} ${url.pathname}`;
+    if (request === 'GET /api/hello') sendJSON(res, { app });
+    else if (url.pathname.startsWith('/api/')) {
+      const route = routes[request];
+      if (!route) throw new HttpError(404, `no such request: ${request}`);
+      const body = req.method === 'POST' ? await readJSON(req) : {};
+      const value = await route({ body, query: url.searchParams, req, res });
+      if (!res.headersSent) sendJSON(res, value ?? null);
+    } else if (req.method !== 'GET' || !(await sendFile(res, url.pathname))) throw new HttpError(404, 'not found');
   }
 
   const server = createServer(async (req, res) => {
-    let url;
-    try {
-      url = new URL(req.url, 'http://local');
-    } catch {
-      res.writeHead(400).end();
+    const { url, refusal } = access.check(req);
+    if (refusal) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }).end(refusal);
       return;
     }
-    const why = refuse(req, url);
-    if (why) {
-      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' }).end(why);
-      return;
-    }
-    if (lan && url.searchParams.get('key') && sameKey(url.searchParams.get('key'))) {
-      res.setHeader('Set-Cookie', `jieqi_key=${key}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000`);
-    }
+    if (access.isKey(url.searchParams.get('key'))) res.setHeader('Set-Cookie', access.cookie);
     try {
-      if (url.pathname === '/api/hello') {
-        sendJSON(res, { app, pid: process.pid });
-        return;
-      }
-      if (url.pathname.startsWith('/api/')) {
-        if (api && (await api(req, res, url))) return;
-        throw new HttpError(404, `no such request: ${url.pathname}`);
-      }
-      if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'method not allowed');
-      let pathname;
-      try {
-        pathname = decodeURIComponent(url.pathname);
-      } catch {
-        throw new HttpError(400, 'bad path');
-      }
-      if (await serveStatic(res, pathname)) return;
-      throw new HttpError(404, 'not found');
+      await answer(req, res, url);
     } catch (err) {
-      if (res.headersSent) {
-        res.end();
-        return;
-      }
-      const status = err instanceof HttpError ? err.status : 500;
-      sendJSON(res, { error: err.message ?? String(err) }, status);
+      if (res.headersSent) res.end();
+      else sendJSON(res, { error: err.message }, err instanceof HttpError ? err.status : 500);
     }
   });
 
   server.on('upgrade', (req, socket, head) => {
-    let url;
-    try {
-      url = new URL(req.url, 'http://local');
-    } catch {
-      socket.destroy();
-      return;
-    }
-    const why = refuse(req, url);
-    if (why || url.pathname !== '/ws') {
+    const { url, refusal } = access.check(req);
+    if (refusal || url.pathname !== '/ws') {
       socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
       return;
     }
@@ -222,44 +127,25 @@ export async function startAppServer({ app, port, lan = false, statics, api, onS
       clients.delete(ws);
       lastSeen = Date.now();
     });
-    onSocket?.(ws, req);
+    onSocket?.(ws);
   });
 
-  // Find a port: ours if free, or the server of this app that already holds it.
-  for (let attempt = 0; attempt < 20; attempt++) {
-    actualPort = port + attempt;
-    const result = await new Promise((done) => {
-      const onError = (err) => done(err);
-      server.once('error', onError);
-      server.listen(actualPort, lan ? '0.0.0.0' : '127.0.0.1', () => {
-        server.off('error', onError);
-        done(null);
-      });
-    });
-    if (!result) break;
-    if (result.code !== 'EADDRINUSE') throw result;
-    if (await appRunning(actualPort, app)) return { existing: true, port: actualPort, url: `http://127.0.0.1:${actualPort}/` };
-    if (attempt === 19) throw new Error(`no free port from ${port} to ${port + 19}`);
-  }
+  const { port, existing } = await listen(server, { host: lan ? '0.0.0.0' : '127.0.0.1', port: wanted, app });
+  const url = `http://127.0.0.1:${port}/`;
+  if (existing) return { existing, port, url };
+  access.port = port;
 
   if (idle) {
-    lastSeen = Date.now() + (idle.startGraceMs ?? 20000);
-    const timer = setInterval(() => {
-      if (clients.size === 0 && Date.now() - lastSeen > idle.idleMs && (idle.canExit?.() ?? true)) {
-        clearInterval(timer);
-        idle.onExit?.();
-        process.exit(0);
-      }
-    }, 1000);
-    timer.unref?.();
+    setInterval(() => {
+      if (!clients.size && Date.now() - lastSeen > idle.idleMs && (idle.canExit?.() ?? true)) process.exit(0);
+    }, 1000).unref();
   }
 
   const lanHost = lan ? lanAddress() : null;
   return {
-    port: actualPort,
-    url: `http://127.0.0.1:${actualPort}/`,
-    lanUrl: lan && lanHost ? `http://${lanHost}:${actualPort}/?key=${key}` : null,
-    clients,
+    port,
+    url,
+    lanUrl: lanHost ? `http://${lanHost}:${port}/?key=${access.key}` : null,
     broadcast(msg) {
       const text = JSON.stringify(msg);
       for (const c of clients) c.send(text);
@@ -269,4 +155,118 @@ export async function startAppServer({ app, port, lan = false, statics, api, onS
       server.close();
     },
   };
+}
+
+/** Who may use the server: its own pages on this computer and, with `lan`, browsers that carry the key. */
+class Access {
+  constructor(lan) {
+    this.port = null; // once the server listens
+    this.key = lan ? randomBytes(12).toString('hex') : null;
+  }
+
+  /** What a browser that came with the key is given, so that it carries it from then on. */
+  get cookie() {
+    return `jieqi_key=${this.key}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000`;
+  }
+
+  isKey(text) {
+    if (!this.key || !text) return false;
+    const [given, key] = [Buffer.from(text), Buffer.from(this.key)];
+    return given.length === key.length && timingSafeEqual(given, key);
+  }
+
+  /** The address a request asks for, as { url }, or why it is refused, as { refusal }. */
+  check(req) {
+    const url = URL.parse(req.url, 'http://local');
+    if (!url) return { refusal: 'this is not an address' };
+    const { host = '', origin, upgrade, cookie = '' } = req.headers;
+    const local = ['127.0.0.1', 'localhost', '[::1]'].some((name) => host === `${name}:${this.port}`);
+    if (!local) {
+      if (!this.key) return { refusal: 'this server only answers on 127.0.0.1' };
+      const carried = /(?:^|;\s*)jieqi_key=([0-9a-f]+)/.exec(cookie)?.[1];
+      if (!this.isKey(carried) && !this.isKey(url.searchParams.get('key'))) {
+        return { refusal: 'open the address with its key, as the server printed it' };
+      }
+    }
+    const changes = req.method !== 'GET' || upgrade;
+    if (changes && origin && origin !== `http://${host}`) return { refusal: 'requests from other sites are refused' };
+    return { url };
+  }
+}
+
+/** Answers with the files of `statics`: the first folder whose prefix a path has and that holds the file. */
+function fileServer(statics) {
+  const folders = statics.map(([prefix, dir]) => [prefix, resolve(dir)]);
+  return async (res, pathname) => {
+    const path = pathname.endsWith('/') ? `${pathname}index.html` : pathname;
+    for (const [prefix, dir] of folders) {
+      if (!path.startsWith(prefix)) continue;
+      const file = join(dir, path.slice(prefix.length));
+      if (!file.startsWith(dir + sep)) continue;
+      let body;
+      try {
+        body = await readFile(file);
+      } catch {
+        continue; // not in this folder
+      }
+      res.writeHead(200, {
+        'Content-Type': MIME[extname(file)] ?? 'application/octet-stream',
+        'Cache-Control': 'no-cache',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(body);
+      return true;
+    }
+    return false;
+  };
+}
+
+function sendJSON(res, value, status = 200) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(value));
+}
+
+/** The JSON object a request carries; an empty one if it carries nothing. */
+async function readJSON(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_BODY) throw new HttpError(413, 'request too large');
+    chunks.push(chunk);
+  }
+  if (!size) return {};
+  let value;
+  try {
+    value = JSON.parse(Buffer.concat(chunks).toString());
+  } catch {
+    // answered below
+  }
+  if (typeof value !== 'object' || value === null) throw new HttpError(400, 'the request is not JSON');
+  return value;
+}
+
+/**
+ * Listens on `port`, or on the next free one if another program has it. Gives the port, and whether
+ * this app's server was `existing` there already, in which case `server` listens nowhere.
+ */
+async function listen(server, { host, port, app }) {
+  for (let p = port; p < port + PORTS; p++) {
+    server.listen(p, host);
+    try {
+      await once(server, 'listening');
+      return { port: server.address().port, existing: false };
+    } catch (err) {
+      // Windows keeps some ports to itself, and says so with EACCES.
+      if (err.code !== 'EADDRINUSE' && err.code !== 'EACCES') throw err;
+    }
+    if (await appRunning(p, app)) return { port: p, existing: true };
+  }
+  throw new Error(`no free port from ${port} to ${port + PORTS - 1}`);
+}
+
+/** This computer's address on the local network, or null. */
+function lanAddress() {
+  const all = Object.values(networkInterfaces()).flat();
+  return all.find((a) => a.family === 'IPv4' && !a.internal)?.address ?? null;
 }

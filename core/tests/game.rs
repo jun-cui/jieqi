@@ -177,7 +177,7 @@ fn a_side_without_a_legal_move_loses() {
 fn the_offender_has_to_change_its_move() {
     // The vectors of the standard, and their mirror images with Black as the offender: after
     // these moves, playing the last one again would repeat the position a third time.
-    for (jps, codes, again, offence) in [
+    for (jps, codes, again, offense) in [
         (
             "4g4/9/9/9/R8/9/9/9/9/3G5 r - - 0 1",
             "a5e5 e9f9 e5f5 f9e9 f5e5 e9f9 e5f5 f9e9",
@@ -207,9 +207,9 @@ fn the_offender_has_to_change_its_move() {
         play(&mut game, codes);
         assert_eq!(game.result(), None, "{jps}");
         let mv = Move::parse(again).unwrap();
-        assert_eq!(game.forbidden_moves(), [(mv, offence)], "{jps}");
+        assert_eq!(game.forbidden_moves(), [(mv, offense)], "{jps}");
         assert!(!game.legal_moves().contains(&mv), "{jps}");
-        assert_eq!(game.play(code(again)).err(), Some(PlayError::Forbidden(offence)), "{jps}");
+        assert_eq!(game.play(code(again)).err(), Some(PlayError::Forbidden(offense)), "{jps}");
         assert_eq!(game.moves().len(), 8);
     }
     // Without an offender, the repetition is a draw.
@@ -254,7 +254,7 @@ fn jiangs_and_chases_together_are_a_perpetual_chase() {
 }
 
 #[test]
-fn perpetual_jiang_is_the_offence_against_escapes_that_free_a_capture() {
+fn perpetual_jiang_is_the_offense_against_escapes_that_free_a_capture() {
     // Under jiang, the Red Cannon may not take the Horse on a6; each escape lets it again, which
     // makes no chase, so Black gives perpetual jiang alone.
     let mut game = game("5g3/9/9/h8/4r4/9/S8/9/3G5/C8 b - - 0 1");

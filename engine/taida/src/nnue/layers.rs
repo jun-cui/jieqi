@@ -302,21 +302,19 @@ mod avx2 {
 
 #[cfg(test)]
 mod tests {
+    use jieqi_engine_kit::rng::Rng;
+
     use super::super::Network;
     use super::*;
 
     #[test]
     fn vector_code_matches_the_portable_code() {
         let net = Network::randomized(11);
-        let mut state = 1u64;
-        let mut next = || {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            (state >> 33) as u32
-        };
+        let mut rng = Rng::new(1);
         for _ in 0..200 {
             let (mut pieces, mut threats) = ([0i16; L1], [0i16; HALF]);
             for v in pieces.iter_mut().chain(threats.iter_mut()) {
-                *v = (next() % 400) as i16 - 200;
+                *v = rng.below(400) as i16 - 200;
             }
             let (mut a, mut b) = ([0u8; HALF], [0u8; HALF]);
             transform(&pieces, &threats, &mut a);
@@ -324,7 +322,7 @@ mod tests {
             assert_eq!(a, b);
             let mut x = Input([0; L1]);
             for v in x.0.iter_mut() {
-                *v = (next() % 128) as u8;
+                *v = rng.below(128) as u8;
             }
             for stack in &net.weights.stacks {
                 assert_eq!(propagate(stack, &x), propagate_scalar(stack, &x));

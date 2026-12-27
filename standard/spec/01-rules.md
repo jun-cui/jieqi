@@ -189,18 +189,18 @@ The move is a chase if there is an opposing piece T on some point *t* such that 
 
 Condition 3 makes a chase a new threat. Its second sentence keeps a side that escapes from jiang from making a chase by every escape: under jiang, almost none of its captures are legal, and after the escape they all are again.
 
-**9.6 Offences.** In the span of a repetition, a side gives perpetual jiang (长将) if every one of its moves in the span is a jiang. It gives perpetual chase (长捉) if every one of them is a jiang or a chase and at least one is a chase; alternating jiang and chase (一将一捉) is a perpetual chase. A side with an idle move in the span commits no offence. Perpetual jiang is the more serious offence.
+**9.6 Offenses.** In the span of a repetition, a side gives perpetual jiang (长将) if every one of its moves in the span is a jiang. It gives perpetual chase (长捉) if every one of them is a jiang or a chase and at least one is a chase; alternating jiang and chase (一将一捉) is a perpetual chase. A side with an idle move in the span commits no offense. Perpetual jiang is the more serious offense.
 
 **9.7 Verdict.** When a position repeats:
 
-- If both sides commit the same offence in the span, or neither commits one, the game is drawn by repetition.
-- Otherwise the side with the more serious offence is the offender, and it has to change its move (变着). The game goes on: the repetition was produced by the other side's move, because rule 9.8 forbids the offender to produce it.
+- If both sides commit the same offense in the span, or neither commits one, the game is drawn by repetition.
+- Otherwise the side with the more serious offense is the offender, and it has to change its move (变着). The game goes on: the repetition was produced by the other side's move, because rule 9.8 forbids the offender to produce it.
 
 **9.8 Forbidden moves** (禁着). A move is forbidden if it would produce a repetition whose offender is the side that makes it. A forbidden move is not legal (rule 6.3): the player MUST choose another one.
 
 **9.9** A side whose every move under rules 3 to 6 is forbidden cannot change its move, and loses (rule 8.1): by perpetual jiang if one of those moves would make it the offender by perpetual jiang, and by perpetual chase otherwise.
 
-**9.10** This section follows the Chinese competition rules (中国象棋竞赛规则) on what is forbidden and who has to change. One-sided perpetual jiang is the offence in every case, whatever the other side does. A perpetual chase is an offence only against a side whose play is allowed. Tournament Xiangqi judges chasing in more detail than rule 9.5 does; this ruleset keeps the core of it (no endless jiang, no endless chasing of a piece that is unprotected or worth more than its attacker) and states it as tests that a program can apply mechanically, so that every implementation reaches the same verdict. It leaves out perpetual threats of a kill (长杀), which the Chinese rules also forbid, because no simple test recognizes them.
+**9.10** This section follows the Chinese competition rules (中国象棋竞赛规则) on what is forbidden and who has to change. One-sided perpetual jiang is the offense in every case, whatever the other side does. A perpetual chase is an offense only against a side whose play is allowed. Tournament Xiangqi judges chasing in more detail than rule 9.5 does; this ruleset keeps the core of it (no endless jiang, no endless chasing of a piece that is unprotected or worth more than its attacker) and states it as tests that a program can apply mechanically, so that every implementation reaches the same verdict. It leaves out perpetual threats of a kill (长杀), which the Chinese rules also forbid, because no simple test recognizes them.
 
 ## 10. Results
 

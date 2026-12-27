@@ -57,9 +57,7 @@ Push-Location $repo
 # With these, train.cmd builds Taida with a profile of its own search, which makes it faster.
 cmd /c "rustup component add llvm-tools 2>&1"
 cmd /c "cargo build --release -p taida -p taida-loader 2>&1"
-$built = $LASTEXITCODE
 Pop-Location
-$LASTEXITCODE = $built
 Step "building with cargo (is Rust installed?)"
 
 & $py -c "import torch; n = torch.cuda.device_count(); print('torch', torch.__version__); [print(f'  cuda:{i}', torch.cuda.get_device_name(i), round(torch.cuda.get_device_properties(i).total_memory / 2**30), 'GiB') for i in range(n)]; print('  no GPU: training runs on the CPU') if n == 0 else None"

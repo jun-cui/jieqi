@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,8 +11,11 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from .loader import MOVER, RECORD_SIZE, Batch, Loader
+from jieqi_train.files import replacing
+
+from .loader import MOVER, Batch, Loader
 from .model import Nnue, logits
+from .records import count_records
 
 
 def pick_device(preference: str = "auto") -> torch.device:
@@ -46,33 +48,24 @@ class TrainSettings:
     log_every: int = 100
 
 
-def save_atomic(obj, path: Path):
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    torch.save(obj, tmp)
-    os.replace(tmp, path)
-
-
 def to_device(batch: Batch, device: torch.device):
-    """The batch as tensors on `device`: the network's inputs, and target, score and result."""
-    # The arrays are refilled by the next batch, so the copy has to be finished before then:
-    # a plain (blocking) copy.
-    def copy(arrays):
-        return tuple(torch.from_numpy(array).to(device) for array in arrays)
-
-    return copy(batch.inputs()), copy(batch.answers())
+    """The batch on `device`: the network's inputs, and target, score and result."""
+    # The next batch comes in the same tensors, so the copy has to be finished before then: a
+    # plain (blocking) copy.
+    return tuple(tuple(t.to(device) for t in part) for part in (batch.inputs(), batch.answers()))
 
 
 def turns(files: list[Path], settings: TrainSettings) -> list[list[Path]]:
     """The groups of files that are in memory one after another, for equally many steps each: a
     single one if all fit, else every file once a round, in groups dealt anew for each round."""
-    sizes = [os.path.getsize(file) // RECORD_SIZE for file in files]
+    sizes = [count_records(file) for file in files]
     groups = min(len(files), math.ceil(sum(sizes) / settings.in_memory))
     if groups <= 1:
         return [list(files)]
     dealt = []
-    for round in range(settings.rounds):
+    for nth in range(settings.rounds):
         together, held = [[] for _ in range(groups)], [0] * groups
-        for i in np.random.default_rng((settings.seed, round)).permutation(len(files)):
+        for i in np.random.default_rng((settings.seed, nth)).permutation(len(files)):
             smallest = held.index(min(held))
             together[smallest].append(files[i])
             held[smallest] += sizes[i]
@@ -80,36 +73,29 @@ def turns(files: list[Path], settings: TrainSettings) -> list[list[Path]]:
     return dealt
 
 
-def validate(model: Nnue, files, device, lam: float, positions: int = 20000) -> dict:
-    """Loss on positions the model did not train on, against the blended target and against
-    the game results alone."""
-    if not files:
-        return {}
-    with Loader(files, batch_size=1024, threads=0) as loader:
-        batch = Batch(positions, loader.arch)
+@torch.no_grad()
+def validate(model: Nnue, file: Path, device: torch.device, lam: float, positions: int = 20000) -> dict:
+    """Loss on the first positions of a file the model did not train on, against the blended
+    target and against the game results alone."""
+    batch = Batch(positions)
+    with Loader([file]) as loader:
         loader.fill(0, MOVER, lam, batch)
-        if batch.size == 0:
-            return {}
-        inputs, (target, score, result) = to_device(batch, device)
-        model.eval()
-        with torch.no_grad():
-            z = logits(model(*inputs))
-            p = torch.sigmoid(z)
-            report = {
-                "positions": int(batch.size),
-                "loss": float(F.binary_cross_entropy_with_logits(z, target)),
-                "result_loss": float(F.binary_cross_entropy_with_logits(z, result)),
-                "result_mse": float(((p - result) ** 2).mean()),
-                "score_mse": float(((p - score) ** 2).mean()),
-            }
-        model.train()
-    return report
+    inputs, (target, score, result) = to_device(batch, device)
+    z = logits(model(*inputs))
+    p = torch.sigmoid(z)
+    return {
+        "positions": batch.size,
+        "loss": float(F.binary_cross_entropy_with_logits(z, target)),
+        "result_loss": float(F.binary_cross_entropy_with_logits(z, result)),
+        "result_mse": float(((p - result) ** 2).mean()),
+        "score_mse": float(((p - score) ** 2).mean()),
+    }
 
 
 def train(
     model: Nnue,
     optimizer: torch.optim.Optimizer,
-    files,
+    files: list[Path],
     settings: TrainSettings,
     checkpoint: Path,
     start_step: int = 0,
@@ -118,8 +104,8 @@ def train(
     log=print,
 ) -> int:
     """Trains `model` for `settings.steps` steps from `start_step`, saving a checkpoint now and
-    then and on interruption. Returns the step reached; less than `settings.steps` means it was
-    stopped (at `stop_at`, a time.time() value, or by Ctrl+C)."""
+    then and on interruption, with `extra_state` in it. Returns the step reached; less than
+    `settings.steps` means it was stopped (at `stop_at`, a time.time() value, or by Ctrl+C)."""
     device = next(model.parameters()).device
 
     def lr_at(step: int) -> float:
@@ -133,10 +119,10 @@ def train(
             "optimizer": optimizer.state_dict(),
             "step": step,
             "steps": settings.steps,
+            **(extra_state or {}),
         }
-        if extra_state:
-            state.update(extra_state)
-        save_atomic(state, checkpoint)
+        with replacing(checkpoint) as new:
+            torch.save(state, new)
 
     def learn(batch: Batch, step: int) -> float:
         for group in optimizer.param_groups:
@@ -152,7 +138,6 @@ def train(
     step = start_step
     last_save = time.time()
     dealt = turns(files, settings)
-    model.train()
     try:
         for turn, together in enumerate(dealt, 1):
             end = settings.steps * turn // len(dealt)
@@ -200,6 +185,12 @@ def make_optimizer(model: Nnue, settings: TrainSettings) -> torch.optim.Optimize
     return torch.optim.AdamW(groups, lr=settings.lr, betas=(0.9, 0.999), eps=1e-8, fused=True)
 
 
-def seed_everything(seed: int):
-    torch.manual_seed(seed)
-    np.random.seed(seed % (2**32))
+def resume(state: dict, model: Nnue, optimizer: torch.optim.Optimizer):
+    """Goes on from a checkpoint's weights and, if it still has them, its optimizer's averages. The
+    weight decay stays the optimizer's own, as the settings may have changed since."""
+    model.load_state_dict(state["model"])
+    if "optimizer" in state:
+        decays = [group["weight_decay"] for group in optimizer.param_groups]
+        optimizer.load_state_dict(state["optimizer"])
+        for group, decay in zip(optimizer.param_groups, decays):
+            group["weight_decay"] = decay

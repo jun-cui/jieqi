@@ -18,7 +18,7 @@ The red, black and public records are redactions of the arbiter record (spec 5, 
 
 ```bash
 cd reference
-node bin/jieqi.js validate ../examples/demo-match/*.jgr
+node bin/jieqi.js validate ../examples/demo-match
 node bin/jieqi.js verify ../examples/demo-match/game-public.jgr \
   --layout scsascassheerhrSESHASSSRCAECRH \
   --salt 6fa5009475db9e77639184d98816c33244b04cac8e08295eb71a29d605e11d17

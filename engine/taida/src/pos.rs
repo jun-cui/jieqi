@@ -5,15 +5,13 @@
 //! the board, the pools of the side whose view the search takes, and the limit count. It can also
 //! pass, which the null-move heuristic needs and no rule allows.
 
-use jieqi_core::{Board, Move, Piece, PieceType, Pool, Position, Side, Undo};
-
-use jieqi_engine_kit::rng::mix64;
+use jieqi_core::{Board, Move, MoveCode, Piece, PieceType, Pool, Pools, Position, Side, Undo};
 
 /// A board, the pools as the searching side knows them, and the limit count.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Pos {
     board: Board,
-    pools: [Pool; 2],
+    pools: Pools,
     limit: u32,
 }
 
@@ -21,7 +19,7 @@ pub struct Pos {
 #[derive(Clone, Copy, Debug)]
 pub struct PosUndo {
     board: Undo,
-    pools: [Pool; 2],
+    pools: Pools,
     limit: u32,
 }
 
@@ -42,7 +40,7 @@ impl Pos {
     /// A position from its parts, which the caller vouches for: unlike [`Position::new`] this
     /// checks nothing, so the pools have to fit the board.
     pub const fn from_parts(board: Board, pools: [Pool; 2], limit: u32) -> Pos {
-        Pos { board, pools, limit }
+        Pos { board, pools: Pools::new(pools), limit }
     }
 
     /// The board.
@@ -60,13 +58,13 @@ impl Pos {
     /// The pool of `side`.
     #[inline(always)]
     pub const fn pool(&self, side: Side) -> Pool {
-        self.pools[side.index()]
+        self.pools.of(side)
     }
 
     /// Both pools, Red's first.
     #[inline(always)]
     pub const fn pools(&self) -> [Pool; 2] {
-        self.pools
+        [self.pools.of(Side::Red), self.pools.of(Side::Black)]
     }
 
     /// The limit count: moves since the last capture (rule 8.3).
@@ -90,46 +88,34 @@ impl Pos {
     /// A key of the board, the side to move and both pools (rule 9.1).
     #[inline(always)]
     pub fn key(&self) -> u64 {
-        self.board.key() ^ pools_key(self.pools)
+        self.board.key() ^ self.pools.key()
     }
 
-    /// The key after a move with this outcome, as [`make`](Pos::make) takes it.
+    /// The key after a move, as [`make`](Pos::make) takes it.
     #[inline(always)]
-    pub fn key_after(&self, mv: Move, reveal: Option<PieceType>, told: Option<PieceType>) -> u64 {
-        self.board.key_after(mv, reveal) ^ pools_key(self.pools_after(mv, reveal, told))
+    pub fn key_after(&self, code: MoveCode) -> u64 {
+        self.board.key_after(code.mv, code.reveal) ^ self.pools_after(code).key()
     }
 
     #[inline(always)]
-    fn pools_after(
-        &self,
-        mv: Move,
-        reveal: Option<PieceType>,
-        told: Option<PieceType>,
-    ) -> [Pool; 2] {
+    fn pools_after(&self, code: MoveCode) -> Pools {
         let (us, mut pools) = (self.turn(), self.pools);
-        if let Some(identity) = reveal
-            && self.board.is_dark(mv.from())
-        {
-            pools[us.index()].remove(identity);
+        if let Some(identity) = code.reveal {
+            pools.remove(us, identity);
         }
-        if let Some(identity) = told {
-            pools[us.opponent().index()].remove(identity);
+        if let Some(identity) = code.told() {
+            pools.remove(us.opponent(), identity);
         }
         pools
     }
 
-    /// Makes a legal move. `reveal` is the identity of the moving piece if it is dark, and `told`
-    /// that of the captured piece if it is dark and the searching side is to know it.
+    /// Makes a legal move, whose code says what the moving piece is revealed as if it is dark, and
+    /// what the captured one was if it is dark and the searching side is to know it.
     #[inline(always)]
-    pub fn make(
-        &mut self,
-        mv: Move,
-        reveal: Option<PieceType>,
-        told: Option<PieceType>,
-    ) -> PosUndo {
+    pub fn make(&mut self, code: MoveCode) -> PosUndo {
         let (pools, limit) = (self.pools, self.limit);
-        self.pools = self.pools_after(mv, reveal, told);
-        let undo = PosUndo { board: self.board.make_move(mv, reveal), pools, limit };
+        self.pools = self.pools_after(code);
+        let undo = PosUndo { board: self.board.make_move(code.mv, code.reveal), pools, limit };
         // Only a capture resets the limit count (rule 8.3); a reveal does not.
         self.limit = if undo.board.captured().is_some() { 0 } else { self.limit + 1 };
         undo
@@ -166,10 +152,4 @@ impl Pos {
     pub fn mover(&self, mv: Move) -> Piece {
         self.board.piece(mv.from()).expect("a piece to move")
     }
-}
-
-/// What both pools add to a position's key.
-#[inline(always)]
-fn pools_key(pools: [Pool; 2]) -> u64 {
-    mix64(u64::from(pools[0].bits()) | u64::from(pools[1].bits()) << 32)
 }

@@ -22,6 +22,7 @@ defaults:
 jobs:
   check:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20 # not GitHub's six hours, should an engine or a server keep a test waiting
     strategy:
       fail-fast: false
       matrix:

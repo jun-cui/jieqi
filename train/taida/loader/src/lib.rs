@@ -14,13 +14,13 @@
 //! a search, which has no result, from its score alone.
 //!
 //! A loader holds every record of its files in memory. Worker threads draw records at random,
-//! skip the kinds of positions the configuration excludes, pick whose knowledge to see each
+//! leave out those that hang on the next move or are proven, pick whose knowledge to see each
 //! position with, mirror half of them left to right (the rules are symmetric), and hand finished
 //! batches over a bounded queue.
 
 use std::ffi::{CStr, c_char};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use jieqi_core::{Board, Point};
@@ -30,14 +30,19 @@ use taida::data::{
     records,
 };
 use taida::nnue::accumulator::evaluate_afresh;
-use taida::nnue::features::Orientation;
-use taida::nnue::features::{FEATURES, FEATURES_PER_BUCKET, MAX_ACTIVE, board_features, stack_of};
+use taida::nnue::features::{
+    FEATURES, FEATURES_PER_BUCKET, MAX_ACTIVE, Orientation, board_features, stack_of,
+};
 use taida::nnue::threats::{
     MAX_THREATS, THREAT_FEATURES, THREAT_GROUPS, ThreatList, threat_groups,
 };
 use taida::nnue::{FORMAT_VERSION, L1, L2, L3, Network, STACKS, fnv1a};
 use taida::pos::Pos;
 use taida::score::ev;
+
+/// Whose knowledge the trainer's numbers stand for.
+const KNOWLEDGE: [Knowledge; 4] =
+    [Knowledge::Mover, Knowledge::Opponent, Knowledge::Public, Knowledge::Arbiter];
 
 /// The sizes the trainer's model has to match.
 #[repr(C)]
@@ -65,8 +70,6 @@ pub struct ArchInfo {
     pub stacks: u32,
     /// The network file format.
     pub format_version: u32,
-    /// The record format.
-    pub record_version: u32,
 }
 
 /// How batches are made.
@@ -84,16 +87,6 @@ pub struct LoaderConfig {
     /// How often each kind of knowledge is used: the mover's, the opponent's, a spectator's,
     /// the arbiter's.
     pub knowledge: [f32; 4],
-    /// Skip positions where the side to move is under jiang.
-    pub skip_jiang: u8,
-    /// Skip positions whose best move captures.
-    pub skip_capture: u8,
-    /// Skip positions with a proven score.
-    pub skip_proven: u8,
-    /// Mirror half of the positions left to right.
-    pub mirror: u8,
-    /// Skip positions before this ply.
-    pub min_ply: u32,
 }
 
 /// A batch, in arrays the caller owns. It has the side to move's view of every position, then the
@@ -152,19 +145,29 @@ struct Items {
     result: Vec<f32>,
 }
 
-/// An open set of records with its workers.
-pub struct Loader {
-    records: Arc<Vec<Record>>,
-    receiver: Option<Mutex<Receiver<Items>>>,
-    workers: Vec<JoinHandle<()>>,
+/// A position to learn from.
+struct Example {
+    board: Board,
+    /// The search's expected score.
+    score: f32,
+    /// The game's result; for a position from inside a search, the score again.
+    result: f32,
 }
 
-fn knowledge_of(index: u32) -> Knowledge {
-    match index {
-        1 => Knowledge::Opponent,
-        2 => Knowledge::Public,
-        3 => Knowledge::Arbiter,
-        _ => Knowledge::Mover,
+impl Example {
+    /// What `record` has to teach, its board mirrored left to right or not. `None` for a game's
+    /// record without a result, and for one without a valid board.
+    fn of(record: &Record, mirror: bool) -> Option<Example> {
+        let score = ev(record.score()) as f32;
+        let is_sample = record.flags() & FLAG_SAMPLE != 0;
+        let result = if is_sample { score } else { record.result()? as f32 };
+        let mut points = [None; Point::COUNT];
+        for (point, piece) in record.pieces() {
+            let column = if mirror { 8 - point.column() } else { point.column() };
+            points[Point::new(column, point.row())?.index()] = Some(piece);
+        }
+        let board = Board::new(&points, record.turn()).ok()?;
+        Some(Example { board, score, result })
     }
 }
 
@@ -174,31 +177,15 @@ impl Items {
         self.stack.len()
     }
 
-    /// Adds the features and targets of one record seen with `knowledge`, mirrored or not.
-    /// `None`, and nothing is added, for a game's record without a result or a record without a
-    /// valid board, which batches leave out.
-    fn push(
-        &mut self,
-        record: &Record,
-        knowledge: Knowledge,
-        mirror: bool,
-        lambda: f32,
-    ) -> Option<()> {
-        let score = ev(record.score()) as f32;
-        let result = if is_sample(record) { score } else { record.result()? as f32 };
-        let us = record.turn();
-        let mut points = [None; Point::COUNT];
-        for (point, piece) in record.pieces() {
-            let column = if mirror { 8 - point.column() } else { point.column() };
-            points[Point::new(column, point.row())?.index()] = Some(piece);
-        }
-        let board = Board::new(&points, us).ok()?;
+    /// Adds the features and targets of `example`, from `record`, seen with `knowledge`.
+    fn push(&mut self, record: &Record, example: &Example, knowledge: Knowledge, lambda: f32) {
+        let &Example { ref board, score, result } = example;
         let pools = record.pools(knowledge);
         // The attacks are the same for both views, only numbered differently.
-        let threats = ThreatList::of(&board);
-        for (view, side) in [us, us.opponent()].into_iter().enumerate() {
+        let threats = ThreatList::of(board);
+        for (view, side) in [board.turn(), board.turn().opponent()].into_iter().enumerate() {
             let mut pieces = [0; MAX_ACTIVE];
-            let n = board_features(side, &board, pools, record.limit(), &mut pieces);
+            let n = board_features(side, board, pools, record.limit(), &mut pieces);
             self.pieces[view].push(pieces[..n].iter().copied());
             let orientation = Orientation::new(side, board.general(side));
             let threats = threats.as_slice().iter();
@@ -208,50 +195,94 @@ impl Items {
         self.target.push(lambda * score + (1.0 - lambda) * result);
         self.score.push(score);
         self.result.push(result);
-        Some(())
     }
 }
 
-/// Whether a record comes from inside a search, not from a game.
-fn is_sample(record: &Record) -> bool {
-    record.flags() & FLAG_SAMPLE != 0
+/// An open set of records with its workers.
+pub struct Loader {
+    records: Arc<Vec<Record>>,
+    /// Where the workers' batches come from; `None` without workers.
+    receiver: Option<Receiver<Items>>,
+    workers: Vec<JoinHandle<()>>,
 }
 
-fn wanted(record: &Record, config: &LoaderConfig) -> bool {
-    let flags = record.flags();
-    record.version() == VERSION
-        && (is_sample(record) || record.result().is_some())
-        && !(config.skip_jiang != 0 && flags & FLAG_JIANG != 0)
-        && !(config.skip_capture != 0 && flags & FLAG_CAPTURE != 0)
-        && !(config.skip_proven != 0 && flags & FLAG_PROVEN != 0)
-        && record.ply() >= config.min_ply
+impl Loader {
+    /// A loader of `records` whose workers, if `config` asks for any, are already at work.
+    fn new(records: Vec<Record>, config: LoaderConfig) -> Loader {
+        let mut loader = Loader { records: Arc::new(records), receiver: None, workers: Vec::new() };
+        if config.threads > 0 {
+            let (sender, receiver) = sync_channel(2 * config.threads as usize + 2);
+            loader.receiver = Some(receiver);
+            for t in 0..config.threads {
+                let (records, sender) = (loader.records.clone(), sender.clone());
+                let seed = config.seed ^ u64::from(t).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                let work = move || worker(&records, &config, seed, &sender);
+                loader.workers.push(std::thread::spawn(work));
+            }
+        }
+        loader
+    }
+
+    /// The records from number `first` on that there is something to learn from, in order.
+    fn examples(&self, first: u64) -> impl Iterator<Item = (&Record, Example)> {
+        let records = self.records.get(first as usize..).unwrap_or_default();
+        records.iter().filter_map(|record| Some((record, Example::of(record, false)?)))
+    }
 }
 
-fn worker(records: Arc<Vec<Record>>, config: LoaderConfig, seed: u64, sender: SyncSender<Items>) {
+impl Drop for Loader {
+    fn drop(&mut self) {
+        // Without a receiver every worker's next send fails, which is what ends it.
+        self.receiver = None;
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
+
+/// Whether random batches use a record. They leave out positions that hang on the next move (a
+/// side under jiang, a best move that captures), which a search looks into before it trusts an
+/// evaluation, and proven scores, which need none.
+fn is_wanted(record: &Record) -> bool {
+    record.version() == VERSION && record.flags() & (FLAG_JIANG | FLAG_CAPTURE | FLAG_PROVEN) == 0
+}
+
+/// Whose knowledge to see a position with, drawn by the shares of each kind.
+fn draw_knowledge(shares: &[f32; 4], rng: &mut Rng) -> Knowledge {
+    let mut left = rng.next_f64() as f32 * shares.iter().sum::<f32>();
+    let mut kind = 0;
+    while kind < 3 && left >= shares[kind] {
+        left -= shares[kind];
+        kind += 1;
+    }
+    KNOWLEDGE[kind]
+}
+
+/// Makes random batches until nobody takes them any more, or until next to no record turns out to
+/// be of use.
+fn worker(records: &[Record], config: &LoaderConfig, seed: u64, sender: &SyncSender<Items>) {
     let mut rng = Rng::new(seed);
-    let total: f32 = config.knowledge.iter().sum::<f32>().max(1e-9);
-    let size = config.batch_size.max(1) as usize;
+    let mut draw = || {
+        let record = &records[rng.below(records.len())];
+        if !is_wanted(record) {
+            return None;
+        }
+        let knowledge = draw_knowledge(&config.knowledge, &mut rng);
+        let mirror = rng.next_u64() & 1 == 1;
+        Some((record, Example::of(record, mirror)?, knowledge))
+    };
+    let size = config.batch_size as usize;
     loop {
         let mut batch = Items::default();
-        let mut misses = 0usize;
+        let mut misses = 0;
         while batch.len() < size {
-            let record = &records[rng.below(records.len())];
-            if !wanted(record, &config) {
-                misses += 1;
-                if misses > 1000 * size {
-                    return;
+            match draw() {
+                Some((record, example, knowledge)) => {
+                    batch.push(record, &example, knowledge, config.lambda);
                 }
-                continue;
+                None if misses == 1000 * size => return,
+                None => misses += 1,
             }
-            let mut pick = rng.next_f64() as f32 * total;
-            let mut k = 0;
-            while k < 3 && pick >= config.knowledge[k] {
-                pick -= config.knowledge[k];
-                k += 1;
-            }
-            let mirror = config.mirror != 0 && rng.next_u64() & 1 == 1;
-            // A record that cannot be used is passed over.
-            let _ = batch.push(record, knowledge_of(k as u32), mirror, config.lambda);
         }
         if sender.send(batch).is_err() {
             return;
@@ -259,6 +290,7 @@ fn worker(records: Arc<Vec<Record>>, config: LoaderConfig, seed: u64, sender: Sy
     }
 }
 
+/// Every record of some files.
 fn read_records(paths: &[String]) -> Result<Vec<Record>, String> {
     // Room for all of them at once: a list of gigabytes should not be copied to grow.
     let size = |path: &String| std::fs::metadata(path).map_or(0, |file| file.len() as usize);
@@ -270,17 +302,13 @@ fn read_records(paths: &[String]) -> Result<Vec<Record>, String> {
     Ok(all)
 }
 
-unsafe fn strings(paths: *const *const c_char, n: u32) -> Vec<String> {
-    (0..n as usize)
-        .filter_map(|i| {
-            // SAFETY: the caller passes `n` valid pointers to NUL-terminated strings.
-            let p = unsafe { *paths.add(i) };
-            (!p.is_null()).then(|| {
-                // SAFETY: as above.
-                unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
-            })
-        })
-        .collect()
+/// The text a pointer of the trainer's points to.
+///
+/// # Safety
+/// `text` must point to a NUL-terminated string.
+unsafe fn string(text: *const c_char) -> String {
+    // SAFETY: guaranteed by the caller.
+    unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned()
 }
 
 /// Writes the architecture into `out`.
@@ -301,7 +329,6 @@ pub unsafe extern "C" fn jl_info(out: *mut ArchInfo) {
         l3: L3 as u32,
         stacks: STACKS as u32,
         format_version: FORMAT_VERSION,
-        record_version: u32::from(VERSION),
     };
     // SAFETY: the caller passes a valid pointer.
     unsafe { out.write(info) };
@@ -318,11 +345,11 @@ pub unsafe extern "C" fn jl_threat_groups(out: *mut u32) {
     unsafe { std::ptr::copy_nonoverlapping(groups.as_ptr(), out, groups.len()) };
 }
 
-/// Opens record files and starts the workers. Returns null if a file cannot be read or holds
-/// no records.
+/// Opens record files and starts the workers. Returns null if a file cannot be read or if there
+/// are no records.
 ///
 /// # Safety
-/// `paths` must hold `n` pointers to NUL-terminated strings and `config` must point to a
+/// `paths` must point to `n` pointers to NUL-terminated strings, and `config` to a
 /// `LoaderConfig`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn jl_open(
@@ -331,26 +358,20 @@ pub unsafe extern "C" fn jl_open(
     config: *const LoaderConfig,
 ) -> *mut Loader {
     // SAFETY: guaranteed by the caller.
-    let (paths, config) = unsafe { (strings(paths, n), *config) };
-    let records = match read_records(&paths) {
-        Ok(records) if !records.is_empty() => Arc::new(records),
-        Ok(_) => return std::ptr::null_mut(),
+    let paths = unsafe { std::slice::from_raw_parts(paths, n as usize) };
+    // SAFETY: as above.
+    let paths: Vec<String> = paths.iter().map(|&path| unsafe { string(path) }).collect();
+    match read_records(&paths) {
+        // SAFETY: as above.
+        Ok(records) if !records.is_empty() => unsafe {
+            Box::into_raw(Box::new(Loader::new(records, *config)))
+        },
+        Ok(_) => std::ptr::null_mut(),
         Err(error) => {
             eprintln!("taida-loader: {error}");
-            return std::ptr::null_mut();
+            std::ptr::null_mut()
         }
-    };
-    let mut loader = Loader { records: records.clone(), receiver: None, workers: Vec::new() };
-    if config.threads > 0 {
-        let (sender, receiver) = sync_channel(2 * config.threads as usize + 2);
-        for t in 0..config.threads {
-            let (records, sender) = (records.clone(), sender.clone());
-            let seed = config.seed ^ u64::from(t).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-            loader.workers.push(std::thread::spawn(move || worker(records, config, seed, sender)));
-        }
-        loader.receiver = Some(Mutex::new(receiver));
     }
-    Box::into_raw(Box::new(loader))
 }
 
 /// The number of records loaded.
@@ -360,7 +381,8 @@ pub unsafe extern "C" fn jl_open(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn jl_records(loader: *const Loader) -> u64 {
     // SAFETY: guaranteed by the caller.
-    unsafe { (*loader).records.len() as u64 }
+    let loader = unsafe { &*loader };
+    loader.records.len() as u64
 }
 
 /// Copies `items` into the caller's arrays and returns how many positions they are.
@@ -402,33 +424,29 @@ unsafe fn write_items(items: &Items, batch: &mut Batch) -> u32 {
 }
 
 /// Fills `batch` with the next random batch and returns its size, 0 when the loader has no
-/// workers or the configuration excludes every record.
+/// workers or its records hold nothing to learn from.
 ///
 /// # Safety
-/// `loader` must come from `jl_open` and `batch` must describe arrays of its capacity.
+/// `loader` must come from `jl_open` and be in no other call, and `batch` must describe arrays of
+/// its capacity.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn jl_next(loader: *mut Loader, batch: *mut Batch) -> u32 {
     // SAFETY: guaranteed by the caller.
-    let (loader, batch) = unsafe { (&*loader, &mut *batch) };
-    let Some(receiver) = &loader.receiver else { return 0 };
-    let items = match receiver.lock() {
-        Ok(r) => r.recv(),
-        Err(_) => return 0,
-    };
-    match items {
+    let (loader, batch) = unsafe { (&mut *loader, &mut *batch) };
+    match loader.receiver.as_mut().map(|receiver| receiver.recv()) {
         // SAFETY: guaranteed by the caller.
-        Ok(items) => unsafe { write_items(&items, batch) },
-        Err(_) => 0,
+        Some(Ok(items)) => unsafe { write_items(&items, batch) },
+        _ => 0,
     }
 }
 
 /// Fills `batch` with records `first`, `first + 1`, … in order, seen with `knowledge` (0 the
-/// mover's, 1 the opponent's, 2 a spectator's, 3 the arbiter's), without filters, mirroring or
+/// mover's, 1 the opponent's, 2 a spectator's, 3 the arbiter's), without choosing, mirroring or
 /// randomness: for validation and for checking the engine against the trainer. Records without
-/// a result or a valid board are skipped. Returns how many were written.
+/// a result or a valid board are left out. Returns how many were written.
 ///
 /// # Safety
-/// As for `jl_next`.
+/// `loader` must come from `jl_open` and `batch` must describe arrays of its capacity.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn jl_fill(
     loader: *const Loader,
@@ -439,24 +457,18 @@ pub unsafe extern "C" fn jl_fill(
 ) -> u32 {
     // SAFETY: guaranteed by the caller.
     let (loader, batch) = unsafe { (&*loader, &mut *batch) };
-    let records = &loader.records;
-    let start = (first as usize).min(records.len());
     let mut items = Items::default();
-    for record in &records[start..] {
-        if items.len() == batch.capacity as usize {
-            break;
-        }
-        // A record that cannot be used is passed over.
-        let _ = items.push(record, knowledge_of(knowledge), false, lambda);
+    for (record, example) in loader.examples(first).take(batch.capacity as usize) {
+        items.push(record, &example, KNOWLEDGE[knowledge as usize], lambda);
     }
     // SAFETY: guaranteed by the caller.
     unsafe { write_items(&items, batch) }
 }
 
-/// The engine's own integer output for records `first`, `first + 1`, … seen with `knowledge`,
-/// with the network in `net_path`. It skips exactly the records `jl_fill` skips, so that the
-/// trainer can compare the two position by position. Writes up to `count` outputs and returns
-/// how many, or -1 if the network cannot be read.
+/// The engine's own integer output, with the network in `net_path`, for the records that
+/// `jl_fill` writes with the same `first` and `knowledge`, so that the trainer can compare the
+/// two position by position. Writes up to `count` outputs and returns how many, or -1 if the
+/// network cannot be read.
 ///
 /// # Safety
 /// `loader` must come from `jl_open`, `net_path` must be a NUL-terminated string and `out` must
@@ -471,8 +483,7 @@ pub unsafe extern "C" fn jl_engine_eval(
     out: *mut i32,
 ) -> i32 {
     // SAFETY: guaranteed by the caller.
-    let (loader, path) =
-        unsafe { (&*loader, CStr::from_ptr(net_path).to_string_lossy().into_owned()) };
+    let (loader, path) = unsafe { (&*loader, string(net_path)) };
     let net = match Network::load(&path) {
         Ok(net) => net,
         Err(error) => {
@@ -480,22 +491,12 @@ pub unsafe extern "C" fn jl_engine_eval(
             return -1;
         }
     };
-    let records = &loader.records;
-    let start = (first as usize).min(records.len());
     let mut written = 0;
-    for record in &records[start..] {
-        if written >= count as usize {
-            break;
-        }
-        // What `Items::push` leaves out: no result, or no valid board.
-        if record.result().is_none() && !is_sample(record) {
-            continue;
-        }
-        let Some(board) = record.board() else { continue };
-        let pools = record.pools(knowledge_of(knowledge));
-        let value = evaluate_afresh(&net, &Pos::from_parts(board, pools, record.limit()));
+    for (record, example) in loader.examples(first).take(count as usize) {
+        let pools = record.pools(KNOWLEDGE[knowledge as usize]);
+        let pos = Pos::from_parts(example.board, pools, record.limit());
         // SAFETY: written < count, the size of `out`.
-        unsafe { *out.add(written) = value };
+        unsafe { out.add(written).write(evaluate_afresh(&net, &pos)) };
         written += 1;
     }
     written as i32
@@ -514,23 +515,9 @@ pub unsafe extern "C" fn jl_fnv1a(data: *const u8, len: usize) -> u64 {
 /// Stops the workers and frees the loader.
 ///
 /// # Safety
-/// `loader` must come from `jl_open` and not be used again.
+/// `loader` must come from `jl_open`, be in no other call and not be used again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn jl_close(loader: *mut Loader) {
-    if loader.is_null() {
-        return;
-    }
     // SAFETY: guaranteed by the caller.
-    let mut loader = unsafe { Box::from_raw(loader) };
-    // Dropping the receiver makes every worker's next send fail.
-    let receiver = loader.receiver.take();
-    if let Some(receiver) = &receiver
-        && let Ok(r) = receiver.lock()
-    {
-        while r.try_recv().is_ok() {}
-    }
-    drop(receiver);
-    for worker in loader.workers.drain(..) {
-        let _ = worker.join();
-    }
+    drop(unsafe { Box::from_raw(loader) });
 }

@@ -1,17 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Position, Game, START_JPS } from 'jieqi-standard';
 import { EngineProcess } from '../../shared/server/engine-process.js';
-import { START_FEN } from '../dialect.js';
-import { readConfig } from '../uci.js';
+import { toFen } from '../dialect.js';
+import { readConfig } from '../engine.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BRIDGE = join(HERE, '..', 'uci.js');
 const FAKE = join(HERE, 'fake-uci.js');
+const START_FEN = toFen(Position.start());
 
 /** The bridge in front of the fake engine; `sent()` is every line the fake engine was sent. */
 function start(t, extra = []) {
@@ -49,7 +51,9 @@ test('hello: who the engine is, the views and rules it can play, and its options
   assert.deepEqual(h.features, ['line', 'candidates']);
   const names = h.options.map((o) => o.name);
   assert.deepEqual(names, ['threads', 'hash_mb', 'clear_hash', 'eval_file', 'mode', 'move_overhead_ms']);
-  assert.deepEqual(h.options.find((o) => o.name === 'mode'), { name: 'mode', kind: 'choice', default: 'normal', choices: ['normal', 'none', 'crash'], label: 'Mode' });
+  assert.deepEqual(h.options.find((o) => o.name === 'mode'), {
+    name: 'mode', kind: 'choice', default: 'normal', choices: ['normal', 'none', 'crash', 'losing', 'forgetful'], label: 'Mode',
+  });
 });
 
 test('options reach the engine by their UCI names; values it cannot take are refused', async (t) => {
@@ -62,7 +66,7 @@ test('options reach the engine by their UCI names; values it cannot take are ref
   proc.send({ type: 'option', name: 'move_overhead_ms', value: 50 });
   proc.send({ type: 'ping', id: 'p' });
   await proc.expect((m) => m.type === 'pong' && m.id === 'p');
-  const errors = proc.drain('error');
+  const errors = proc.drain((m) => m.type === 'error');
   assert.deepEqual(errors.map((e) => e.code), ['bad-option', 'bad-option']);
   assert.match(errors[0].message, /Hash must be from 1/);
   assert.match(errors[1].message, /unknown option "multi_pv"/);
@@ -108,7 +112,7 @@ test('the Pikafish family gets its lone reveals padded', async (t) => {
   proc.send({ type: 'position', view: 'red', start: START_JPS, moves: ['h2e2=C', 'b7b0=C:?', 'h0g2=R', 'b0b1'] });
   proc.send({ type: 'go', id: 'g', limits: { depth: 2 } });
   await proc.expect(isMove('g'));
-  assert.deepEqual(proc.drain('error'), []);
+  assert.deepEqual(proc.drain((m) => m.type === 'error'), []);
   assert.ok(sent().includes(`position fen ${START_FEN} moves h2e2Cx b7b0cx h0g2Rx b0b1`));
 });
 
@@ -177,8 +181,27 @@ test('what the bridge refuses: views, rules, positions, moves, finished games', 
   assert.match((await err()).message, /the game is over/);
   proc.send({ type: 'frobnicate' });
   assert.equal((await err()).code, 'unknown-type');
-  proc.send({ type: 'offer', kind: 'draw' });
-  assert.deepEqual(await proc.expect((m) => m.type === 'reply'), { type: 'reply', kind: 'draw', accept: false });
+  for (const line of ['no message', '5', 'null', '[]', '{"no":"type"}']) {
+    proc.send(line);
+    assert.equal((await err()).code, 'bad-message', line);
+  }
+});
+
+test('a draw is accepted by the last score of the game, which a new game forgets', async (t) => {
+  const { proc } = start(t);
+  await hello(proc);
+  const accepts = async () => {
+    proc.send({ type: 'offer', kind: 'draw' });
+    return (await proc.expect((m) => m.type === 'reply')).accept;
+  };
+  assert.equal(await accepts(), false);
+  proc.send({ type: 'option', name: 'mode', value: 'losing' });
+  proc.send({ type: 'position', view: 'red', start: START_JPS, moves: [] });
+  proc.send({ type: 'go', id: 'l', limits: { depth: 1 } });
+  assert.ok((await proc.expect(isMove('l'))).score.ev < 0.4);
+  assert.equal(await accepts(), true);
+  proc.send({ type: 'newgame', rules: 'jieqi' });
+  assert.equal(await accepts(), false);
 });
 
 test('an engine with no move resigns; one that dies takes the bridge with it', async (t) => {
@@ -194,6 +217,28 @@ test('an engine with no move resigns; one that dies takes the bridge with it', a
   const e = await proc.expect((m) => m.type === 'error' && m.code === 'internal');
   assert.match(e.message, /exited \(3\)/);
   assert.equal((await exited).code, 1);
+  assert.match(proc.stderr, /bridge: .+ exited \(3\)/);
+});
+
+test('what is wrong with the engine is said once it has been greeted', async (t) => {
+  const { proc } = start(t, ['--set', 'Hash=0', '--set', 'Nonsense=1', '--set', 'EvalFile=missing.nnue']);
+  const h = await hello(proc);
+  assert.equal(h.options.find((o) => o.name === 'hash_mb').default, 16);
+  assert.equal(h.options.find((o) => o.name === 'eval_file').default, 'missing.nnue');
+  proc.send({ type: 'ping', id: 'p' });
+  await proc.expect((m) => m.type === 'pong');
+  const problems = proc.drain((m) => m.type === 'error').map((m) => `${m.code} ${m.message}`);
+  assert.equal(problems.length, 3);
+  assert.equal(problems[0], 'internal ERROR: missing.nnue was not loaded');
+  assert.equal(problems[1], 'internal Hash must be from 1 to 1024');
+  assert.match(problems[2], /^internal .+ has no option "Nonsense"$/);
+});
+
+test('an engine that cannot be started is an error, and says why', async () => {
+  const args = [BRIDGE, '--program', join(HERE, 'no-such-engine.exe')];
+  const proc = new EngineProcess({ command: process.execPath, args }, { label: 'Nobody' });
+  await assert.rejects(proc.hello({ name: 'bridge tests' }),
+    /^Error: Nobody exited \(1\): bridge: no-such-engine\.exe could not start: .*ENOENT/);
 });
 
 test('the end of input stops the search, answers it, and quits', async (t) => {
@@ -206,6 +251,20 @@ test('the end of input stops the search, answers it, and quits', async (t) => {
   proc.child.stdin.end();
   assert.equal((await proc.expect(isMove('eof'))).type, 'move');
   assert.equal((await exited).code, 0);
+});
+
+test('check: finds nothing wrong with an engine that reads the dialect, and what one that does not gets wrong', () => {
+  const check = (...args) => spawnSync(process.execPath, [
+    join(HERE, '..', 'check.js'), '--program', process.execPath, '--games', '2', '--moves', '60', ...args, '--', FAKE,
+  ], { encoding: 'utf8' });
+  const good = check();
+  assert.equal(good.status, 0, good.stdout + good.stderr);
+  assert.match(good.stdout, /Fake 1\.0: 2 games of up to 60 moves, jieqi, reveals not padded\n/);
+  assert.match(good.stdout, /\n\d+ positions and \d+ searches checked: all as intended\n$/);
+  const forgetful = check('--set', 'Mode=forgetful', '--pad-reveals');
+  assert.equal(forgetful.status, 1, forgetful.stdout + forgetful.stderr);
+  assert.match(forgetful.stdout, /reveals padded\n\d+ positions and \d+ searches checked: \d+ failed\n\{"game":0,/);
+  assert.equal(check('--games', 'many').status, 2);
 });
 
 test('engine.json: the program, its options and files beside it, and the bridge settings', () => {
@@ -221,7 +280,7 @@ test('engine.json: the program, its options and files beside it, and the bridge 
     assert.equal(cfg.cwd, dir);
     assert.deepEqual(cfg.args, ['--uci']);
     assert.equal(cfg.name, 'Some Engine');
-    assert.deepEqual(cfg.set, { EvalFile: join(dir, 'net.bin'), Threads: 2, Other: 'not-a-file', Hash: '128' });
+    assert.deepEqual(cfg.options, { EvalFile: join(dir, 'net.bin'), Threads: 2, Other: 'not-a-file', Hash: '128' });
     assert.equal(cfg.padReveals, true);
     assert.equal(cfg.evScale, 600);
     assert.deepEqual(cfg.rules, ['jieqi']);

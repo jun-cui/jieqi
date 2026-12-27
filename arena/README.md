@@ -3,7 +3,7 @@
 Matches between two engines, with the arena as the arbiter.
 
 ```powershell
-arena.cmd        # or: npm run arena
+.\arena.cmd      # or: npm run arena
 ```
 
 A match keeps running when its window is closed; run `arena.cmd` again to see it. The server stops once no window is open and no match is running.
@@ -30,10 +30,19 @@ Each match is a folder in `arena/matches/`: `match.json` with the settings and e
 ## Code
 
 ```
-server.js      the local server: start, pause, stop and continue matches; live updates
-arbiter.js     a match: the games, the engines, the records
-web/stats.js   score, Elo, likelihood of superiority, pairs, SPRT, match states (used by the server and the page)
-web/app.js     the page
+server.js           the local server: starts, pauses, stops and continues matches; live updates
+match.js            a match: which games are played and when, and its folder
+arbiter.js          one game: the shuffle, the engines, the limits, the record
+web/config.js       the settings of a match (used by the server and the page)
+web/stats.js        score, Elo, likelihood of superiority, pairs, SPRT (used by the server and the page)
+web/app.js          the page, and what the server tells it
+web/setup.js        the form for a new match
+web/match-info.js   a match as the page knows it
+web/match-page.js   how a match stands, with its games and its board
+web/games.js        the list of its games
+web/viewer.js       one game on the board
+web/history.js      the matches so far
+web/words.js        results, limits and Elo differences in words
 ```
 
 `npm test -w jieqi-arena` runs the tests, with the standard's baseline engine.

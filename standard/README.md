@@ -80,7 +80,7 @@ The first two moves show why the views exist. Red's Cannon-role piece captures o
 At move 48 the repetition rules step in. Black's Chariot has given jiang on every move while the Red General stepped back and forth between d2 and e2, and one more jiang (`d3e3`) would bring the position up for the third time with Black as the offender. Rule 9.8 forbids that move, so Black changes it (`d3d0`). The game goes on until move 152, when Red is left without a legal move (trapped, rule 8.1) and Black wins.
 
 ```bash
-node bin/jieqi.js validate ../examples/demo-match/*.jgr
+node bin/jieqi.js validate ../examples/demo-match
 node bin/jieqi.js replay ../examples/demo-match/game-public.jgr --zh
 ```
 

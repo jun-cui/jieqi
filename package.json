@@ -1,7 +1,7 @@
 {
   "name": "jieqi",
   "private": true,
-  "description": "Jieqi (揭棋): the standard, the rules library, the engine, the GUI and the arena.",
+  "description": "Jieqi (揭棋): the standard, the rules library, the engine and its training, the GUI, the arena and the bridge to other engines.",
   "license": "MIT",
   "workspaces": [
     "standard/reference",

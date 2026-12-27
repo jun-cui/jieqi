@@ -28,7 +28,7 @@ All vector files are JSON in UTF-8, and each has a `description` member.
 | `moves.json` | Move codes that must be accepted and rejected, and the traditional notation for moves in given positions, in English and Chinese. |
 | `tree-counts.json` | Tree counts in chance mode and layout mode ([spec 8](08-probability.md#5-tree-counts)). |
 | `shuffle.json` | The first words of a seed stream, seeded layouts with their layout numbers, and commitments with known salts. |
-| `games.json` | Scripted games with their final position, the moves that are forbidden there, and the result the rules give: kill, trap, perpetual jiang and perpetual chase (forbidden, and lost when no other move is left), escapes from jiang that are no chases, perpetual jiang against perpetual chase, repetition without an offence, the move limit, bare Generals, and a complete game. |
+| `games.json` | Scripted games with their final position, the moves that are forbidden there, and the result the rules give: kill, trap, perpetual jiang and perpetual chase (forbidden, and lost when no other move is left), escapes from jiang that are no chases, perpetual jiang against perpetual chase, repetition without an offense, the move limit, bare Generals, and a complete game. |
 | `records.json` and `records/` | Valid and invalid records, with the reason each invalid one fails. |
 
 The unshuffled layout in `tree-counts.json` is a good first test for a new move generator. When every dark piece turns out to match its role, the first three counts are the familiar Xiangqi ones: 44, 1,920 and 79,666.

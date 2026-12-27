@@ -9,17 +9,17 @@
 // Elephant, Horse). A dark piece is named by its role and marked 暗 / X.
 
 import {
-  RED, DARK, GENERAL, CHARIOT, CANNON, SOLDIER, ROLE, TYPE_LETTERS, colOf, rowOf, pointOf,
+  RED, BLACK, DARK, GENERAL, CHARIOT, CANNON, SOLDIER, ROLE, TYPE_LETTERS, colOf, rowOf, pointOf,
 } from './board.js';
 import { parseMoveCode } from './moves.js';
 
 const ZH_PIECES = {
   [RED]: ['', '帅', '仕', '相', '马', '车', '炮', '兵'],
-  [-RED]: ['', '将', '士', '象', '马', '车', '炮', '卒'],
+  [BLACK]: ['', '将', '士', '象', '马', '车', '炮', '卒'],
 };
 const ZH_NUMBERS = {
   [RED]: ['', '一', '二', '三', '四', '五', '六', '七', '八', '九'],
-  [-RED]: ['', '１', '２', '３', '４', '５', '６', '７', '８', '９'],
+  [BLACK]: ['', '１', '２', '３', '４', '５', '６', '７', '８', '９'],
 };
 const ZH_ACTIONS = { advance: '进', retreat: '退', traverse: '平' };
 const EN_ACTIONS = { advance: '+', retreat: '-', traverse: '.' };
@@ -41,7 +41,7 @@ export function displayMove(pos, move, { lang = 'en' } = {}) {
   const board = pos.board;
   const piece = board[m.from];
   if (piece === 0) throw new Error('there is no piece on the starting point of this move');
-  const side = piece > 0 ? RED : -RED;
+  const side = piece > 0 ? RED : BLACK;
   const dark = Math.abs(piece) === DARK;
   const kind = dark ? ROLE[m.from] : Math.abs(piece);
   const zh = lang === 'zh';
@@ -96,5 +96,5 @@ export function displayMove(pos, move, { lang = 'en' } = {}) {
 /** Chinese name of a revealed piece code (帅, 卒, ...), or 暗 for a dark piece. */
 export function chineseName(piece) {
   if (Math.abs(piece) === DARK) return '暗';
-  return ZH_PIECES[piece > 0 ? RED : -RED][Math.abs(piece)];
+  return ZH_PIECES[piece > 0 ? RED : BLACK][Math.abs(piece)];
 }

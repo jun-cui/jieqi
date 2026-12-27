@@ -91,17 +91,29 @@ test('perpetual jiang is forbidden: the side giving it has to change its move (R
   assert.equal(g.result, null);
 });
 
+test('a cloned game goes on by itself, with its own memory of repetition', () => {
+  const codes = ['a5e5', 'e9f9', 'e5f5', 'f9e9', 'f5e5', 'e9f9', 'e5f5'];
+  const g = playAll('4g4/9/9/9/R8/9/9/9/9/3G5 r - - 0 1', codes);
+  const copy = g.clone();
+  copy.play('f9e9');
+  assert.deepEqual([...copy.forbidden().values()], ['perpetual-jiang']);
+  assert.deepEqual([g.history.length, g.turn, g.forbidden().size], [codes.length, BLACK, 0]);
+  g.play('f9e9');
+  assert.equal(g.position.toJPS(), copy.position.toJPS());
+  assert.deepEqual(g.forbidden(), copy.forbidden());
+});
+
 test('perpetual chase of an unprotected piece is forbidden; the fleeing side is not (Rules 9.5-9.8)', () => {
   const g = playAll('5g3/9/9/1h7/9/4R4/9/9/9/4G4 r - - 0 1',
     ['e4e6', 'b6c4', 'e6e4', 'c4b6', 'e4e6', 'b6c4', 'e6e4']);
-  // Black's escape repeats the position a third time, but Black commits no offence.
+  // Black's escape repeats the position a third time, but Black commits no offense.
   assert.deepEqual(g.forbidden(), new Map());
   g.play('c4b6');
   assert.equal(g.result, null);
   assert.deepEqual([...g.forbidden()].map(([m, why]) => [decisionCode(m), why]), [['e4e6', 'perpetual-chase']]);
 });
 
-test('escaping from jiang is no chase, so perpetual jiang is still the offence (Rules 9.5-9.7)', () => {
+test('escaping from jiang is no chase, so perpetual jiang is still the offense (Rules 9.5-9.7)', () => {
   // The Black Chariot gives jiang on columns d and e in turn; the Red General steps between d1 and e1.
   // Every escape makes the Red Cannon's capture of the unprotected Horse on a6 legal again: no new threat.
   const g = playAll('5g3/9/9/h8/4r4/9/S8/9/3G5/C8 b - - 0 1',
@@ -110,19 +122,20 @@ test('escaping from jiang is no chase, so perpetual jiang is still the offence (
   assert.deepEqual([...g.forbidden()].map(([m, why]) => [decisionCode(m), why]), [['e5d5', 'perpetual-jiang']]);
 });
 
-test('perpetual jiang is the offence even against perpetual chase (Rule 9.7)', () => {
+test('perpetual jiang is the offense even against perpetual chase (Rule 9.7)', () => {
   const kinds = (red, black) => [red, black, red, black, red, black, red, black].map((kind, i) => ({ side: i % 2 ? BLACK : RED, kind }));
   const verdict = (red, black) => {
     const v = spanVerdict([], kinds(red, black));
-    return [v.offender, v.offence];
+    return [v.offender, v.offense];
   };
   assert.deepEqual(verdict('jiang', 'chase'), [RED, 'perpetual-jiang']);
   assert.deepEqual(verdict('chase', 'idle'), [RED, 'perpetual-chase']);
   assert.deepEqual(verdict('chase', 'chase'), [0, null]);
   assert.deepEqual(verdict('jiang', 'jiang'), [0, null]);
   // Alternating jiang and chase is a perpetual chase.
-  const mixed = spanVerdict([], ['jiang', 'idle', 'chase', 'idle', 'jiang', 'idle', 'chase', 'idle'].map((kind, i) => ({ side: i % 2 ? BLACK : RED, kind })));
-  assert.deepEqual([mixed.offender, mixed.offence], [RED, 'perpetual-chase']);
+  const span = ['jiang', 'idle', 'chase', 'idle', 'jiang', 'idle', 'chase', 'idle'];
+  const mixed = spanVerdict([], span.map((kind, i) => ({ side: i % 2 ? BLACK : RED, kind })));
+  assert.deepEqual([mixed.offender, mixed.offense], [RED, 'perpetual-chase']);
 });
 
 test('idle repetition is a draw (Rule 9.7)', () => {

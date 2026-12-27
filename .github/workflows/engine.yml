@@ -26,6 +26,7 @@ permissions:
 jobs:
   test:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20 # not GitHub's six hours, should an engine or a server keep a test waiting
     strategy:
       fail-fast: false
       matrix:
@@ -33,21 +34,23 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: rustup update stable --no-self-update
-      - run: cargo test --release -p jieqi-engine-kit -p taida -p taida-loader --locked
+      - run: cargo test -p jieqi-engine-kit -p taida -p taida-loader --locked
 
   # Without the instructions of the build machine: the portable network code.
   portable:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       RUSTFLAGS: -C target-cpu=x86-64
     steps:
       - uses: actions/checkout@v6
       - run: rustup update stable --no-self-update
-      - run: cargo test --release -p jieqi-engine-kit -p taida -p taida-loader --locked
+      - run: cargo test -p jieqi-engine-kit -p taida -p taida-loader --locked
 
   # The trainer against its engine, on the CPU: a few games, a network, its export.
   pipeline:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
       - run: rustup update stable --no-self-update

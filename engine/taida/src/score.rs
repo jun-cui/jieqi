@@ -186,20 +186,13 @@ pub const fn to_tt(score: Score, ply: usize) -> Score {
 /// A score from the transposition table, counted from the root again.
 #[inline]
 pub const fn from_tt(score: Score, ply: usize) -> Score {
-    if score == NONE {
-        NONE
-    } else if is_win(score) {
+    if is_win(score) {
         score - ply as Score
     } else if is_loss(score) {
         score + ply as Score
     } else {
         score
     }
-}
-
-/// An expected score rounded to four decimals for the engine protocol.
-pub fn rounded_ev(score: Score) -> f64 {
-    (ev(score) * 10_000.0).round() / 10_000.0
 }
 
 #[cfg(test)]

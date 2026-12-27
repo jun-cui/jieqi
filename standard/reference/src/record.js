@@ -1,22 +1,20 @@
 // Jieqi Game Records, JGR (spec 5): creating, validating, redacting, and
 // verifying records, and checking sealed shuffles once they are opened.
 
-import { RED, BLACK } from './board.js';
-import { Position, JPSError } from './position.js';
-import {
-  Game, parseRuleset, viewCode, OUTCOMES, RULE_REASONS, WIN_REASONS, DRAW_REASONS,
-} from './game.js';
+import { Position } from './position.js';
+import { Game, parseRuleset, viewCode, viewKnowsCapture, reasonsFor, OUTCOMES, RULE_REASONS } from './game.js';
 import { parseMoveCode, formatMoveCode, UNKNOWN } from './moves.js';
 import { verifyCommitment, seededLayout } from './shuffle.js';
 
-export const FORMAT = 'jgr';
+const FORMAT = 'jgr';
 export const VIEWS = ['arbiter', 'red', 'black', 'public'];
 const RECORD_FIELDS = ['format', 'rules', 'view', 'tags', 'start', 'shuffle', 'moves', 'annotations', 'result'];
 const SHUFFLE_FIELDS = ['commitment', 'layout', 'salt', 'seed'];
 const RESULT_FIELDS = ['outcome', 'reason', 'by', 'note'];
+const SNAKE_CASE = /^[a-z][a-z0-9_]*$/;
 
-/** Which views may see what a view sees (spec 5, section 4). */
-const NARROWER = {
+/** The views a record of each view can be redacted to, itself included (spec 5, section 4.2). */
+export const NARROWER = {
   arbiter: ['arbiter', 'red', 'black', 'public'],
   red: ['red', 'public'],
   black: ['black', 'public'],
@@ -30,34 +28,22 @@ export class RecordError extends Error {
   }
 }
 
-/** True if a party with view `view` knows what a capture by `capturer` disclosed. */
-export function viewKnowsCapture(view, capturer, rules) {
-  if (rules.modifiers.has('open-capture')) return true;
-  return view === 'arbiter' || (view === 'red' && capturer === RED) || (view === 'black' && capturer === BLACK);
-}
-
 /** Build a record of `game` as `view` sees it. */
-export function createRecord(game, { view = 'arbiter', tags = {}, shuffle = null, annotations = [] } = {}) {
+export function createRecord(game, { view = 'arbiter', tags = {}, shuffle, annotations = [] } = {}) {
   if (!VIEWS.includes(view)) throw new RecordError(`unknown view "${view}"`);
-  const record = {
+  const { outcome, reason, by, note } = game.result ?? {};
+  return ordered({
     format: FORMAT,
     rules: game.rules.id,
     view,
     tags: { ...tags },
     start: game.start.toJPS(),
-  };
-  if (shuffle) record.shuffle = view === 'arbiter' ? { ...shuffle } : { commitment: shuffle.commitment };
-  record.moves = game.history.map((entry) => viewCode(entry, view, game.rules));
-  // An annotation without a visibility is private to the arbiter (safe by default).
-  const notes = annotations.filter((a) => NARROWER[view].includes(a.visibility || 'arbiter'));
-  if (notes.length) record.annotations = notes.map((a) => ({ ...a }));
-  if (game.result) {
-    const { outcome, reason, by, note } = game.result;
-    record.result = { outcome, reason };
-    if (by) record.result.by = by;
-    if (note) record.result.note = note;
-  }
-  return record;
+    shuffle: visibleShuffle(shuffle, view),
+    moves: game.history.map((entry) => viewCode(entry, view, game.rules)),
+    // An annotation without a visibility is private to the arbiter (safe by default).
+    annotations: visibleAnnotations(annotations, view, 'arbiter'),
+    result: game.result ? { outcome, reason, ...(by && { by }), ...(note && { note }) } : undefined,
+  });
 }
 
 /** Derive a narrower view from a record (spec 5, section 4.3). */
@@ -67,171 +53,196 @@ export function redactRecord(record, view) {
     throw new RecordError(`a ${record.view} record cannot be redacted to the ${view} view`);
   }
   const rules = parseRuleset(record.rules);
-  const start = Position.parse(record.start);
-  const out = { ...record, view, tags: { ...record.tags } };
-  if (record.shuffle) {
-    out.shuffle = view === 'arbiter' ? { ...record.shuffle } : { commitment: record.shuffle.commitment };
-    if (out.shuffle.commitment === undefined) delete out.shuffle;
-  }
-  out.moves = record.moves.map((code, i) => {
-    const m = parseMoveCode(code);
-    const capturer = i % 2 === 0 ? start.turn : -start.turn;
-    if (m.captured > 0 && !viewKnowsCapture(view, capturer, rules)) m.captured = UNKNOWN;
-    return formatMoveCode(m);
+  const first = Position.parse(record.start).turn;
+  return ordered({
+    ...record,
+    view,
+    tags: { ...record.tags },
+    shuffle: visibleShuffle(record.shuffle, view),
+    moves: record.moves.map((code, i) => {
+      const m = parseMoveCode(code);
+      const capturer = i % 2 === 0 ? first : -first;
+      if (m.captured > 0 && !viewKnowsCapture(view, capturer, rules)) m.captured = UNKNOWN;
+      return formatMoveCode(m);
+    }),
+    annotations: visibleAnnotations(record.annotations, view, record.view),
   });
-  if (record.annotations) {
-    const notes = record.annotations.filter((a) => NARROWER[view].includes(a.visibility || record.view));
-    if (notes.length) out.annotations = notes.map((a) => ({ ...a }));
-    else delete out.annotations;
-  }
-  // Keep key order stable.
-  return orderKeys(out);
 }
 
-function orderKeys(r) {
-  const keys = ['format', 'rules', 'view', 'tags', 'start', 'shuffle', 'moves', 'annotations', 'result'];
-  const out = {};
-  for (const k of keys) if (r[k] !== undefined) out[k] = r[k];
-  for (const k of Object.keys(r)) if (!(k in out)) out[k] = r[k];
-  return out;
+/** What `view` may see of a shuffle: the arbiter all of it, the others its commitment, if there is one. */
+function visibleShuffle(shuffle, view) {
+  if (shuffle && view === 'arbiter') return { ...shuffle };
+  return shuffle?.commitment === undefined ? undefined : { commitment: shuffle.commitment };
+}
+
+/** The annotations `view` may see, if any. Those without a visibility have `defaultVisibility`. */
+function visibleAnnotations(annotations = [], view, defaultVisibility) {
+  const visible = annotations.filter((a) => NARROWER[view].includes(a.visibility ?? defaultVisibility));
+  return visible.length ? visible.map((a) => ({ ...a })) : undefined;
+}
+
+/** A record with its fields in the order of spec 5, section 3, less those that are undefined. */
+function ordered(record) {
+  const fields = new Set([...RECORD_FIELDS, ...Object.keys(record)]);
+  return Object.fromEntries([...fields].filter((k) => record[k] !== undefined).map((k) => [k, record[k]]));
+}
+
+/** The starting position of a record: an arbiter's comes with the layout. */
+export function recordStart(record) {
+  const start = Position.parse(record.start);
+  return record.view === 'arbiter' ? start.setLayout(record.shuffle.layout) : start;
 }
 
 /**
  * Validate a record completely: structure, a replay under the rules, what
  * the view may contain, the result, and the shuffle if it has been opened.
- * Returns { ok, errors, game }.
+ * Returns { ok, errors, game }; `game` is null if the record cannot be replayed.
  */
 export function validateRecord(record) {
   const errors = [];
-  const fail = (msg) => {
-    errors.push(msg);
-    return { ok: false, errors, game: null };
-  };
-  if (typeof record !== 'object' || record === null || Array.isArray(record)) return fail('a record must be a JSON object');
-  if (record.format !== FORMAT) return fail('"format" must be "jgr"');
-  for (const k of Object.keys(record)) {
-    if (!RECORD_FIELDS.includes(k)) errors.push(`unknown field "${k}": extensions belong in "tags" or in annotations`);
-  }
-  for (const k of Object.keys(record.shuffle ?? {})) {
-    if (!SHUFFLE_FIELDS.includes(k)) errors.push(`unknown shuffle member "${k}"`);
-  }
-  for (const k of Object.keys(record.result ?? {})) {
-    if (!RESULT_FIELDS.includes(k)) errors.push(`unknown result member "${k}"`);
-  }
-  let rules;
+  let game = null;
   try {
-    rules = parseRuleset(record.rules);
+    checkShape(record, errors);
+    checkShuffle(record, errors);
+    game = attempt('start', () => new Game(recordStart(record), { rules: record.rules }));
+    checkMoves(record, game, errors);
+    checkResult(record.result, game.result, errors);
+    checkAnnotations(record, errors);
   } catch (e) {
-    return fail(e.message);
-  }
-  if (!VIEWS.includes(record.view)) return fail(`"view" must be one of ${VIEWS.join(', ')}`);
-  if (record.tags !== undefined && (typeof record.tags !== 'object' || Array.isArray(record.tags))) return fail('"tags" must be an object');
-  for (const [k, v] of Object.entries(record.tags || {})) {
-    if (!/^[a-z][a-z0-9_]*$/.test(k)) errors.push(`tag name "${k}" must be lower_snake_case`);
-    if (typeof v !== 'string') errors.push(`tag "${k}" must be a string`);
-  }
-  let start;
-  try {
-    if (typeof record.start !== 'string' || record.start.split(' ').length !== 6) {
-      return fail('"start" must be a JPS with exactly 6 fields (the layout belongs in "shuffle")');
-    }
-    start = Position.parse(record.start);
-  } catch (e) {
-    return fail(`start: ${e instanceof JPSError ? e.message : e}`);
-  }
-  if (!Array.isArray(record.moves)) return fail('"moves" must be an array of move codes');
-
-  const sh = record.shuffle;
-  if (sh !== undefined) {
-    if (typeof sh !== 'object' || sh === null) return fail('"shuffle" must be an object');
-    if (sh.commitment !== undefined && !/^sha256:[0-9a-f]{64}$/.test(sh.commitment)) errors.push('shuffle.commitment must be "sha256:" and 64 hex digits');
-    if (sh.salt !== undefined && !/^[0-9a-f]{64}$/.test(sh.salt)) errors.push('shuffle.salt must be 64 lowercase hex digits');
-    if (record.view !== 'arbiter' && (sh.layout !== undefined || sh.salt !== undefined || sh.seed !== undefined)) {
-      return fail('only an arbiter record may contain the layout, salt, or seed; a record with an open shuffle is an arbiter record');
-    }
-  }
-  const layout = sh?.layout;
-  if (record.view === 'arbiter') {
-    if (typeof layout !== 'string') return fail('an arbiter record must give shuffle.layout');
-    try {
-      start.setLayout(layout);
-    } catch (e) {
-      return fail(`shuffle.layout: ${e.message}`);
-    }
-    if (sh.seed !== undefined) {
-      const derived = seededLayout(Position.parse(record.start), String(sh.seed));
-      if (derived !== layout) errors.push('shuffle.layout is not the layout that shuffle.seed produces');
-    }
-    // Neither can be checked without the other.
-    if (sh.salt !== undefined && sh.commitment !== undefined && !verifyCommitment(sh.commitment, start.boardField(), layout, sh.salt)) {
-      errors.push('the sealed shuffle does not verify: the commitment does not match board, layout, and salt');
-    }
-  }
-
-  let game;
-  try {
-    game = new Game(start, { rules: record.rules });
-  } catch (e) {
-    return fail(e.message);
-  }
-  for (let i = 0; i < record.moves.length; i++) {
-    const code = record.moves[i];
-    let m;
-    try {
-      m = parseMoveCode(code);
-    } catch (e) {
-      return fail(`move ${i + 1}: ${e.message}`);
-    }
-    if (game.result) return fail(`move ${i + 1} (${code}) comes after the game ended (${game.result.reason})`);
-    const capturer = game.turn;
-    if (m.captured !== 0) {
-      const knows = viewKnowsCapture(record.view, capturer, rules);
-      if (knows && m.captured === UNKNOWN) errors.push(`move ${i + 1} (${code}): the ${record.view} view knows this capture disclosure, so it must be written`);
-      if (!knows && m.captured > 0) errors.push(`move ${i + 1} (${code}): the ${record.view} view cannot know this capture disclosure; write ":?"`);
-    }
-    try {
-      const entry = game.play(m);
-      if (record.view === 'arbiter' && entry.code !== code) {
-        errors.push(`move ${i + 1}: arbiter records must spell out every outcome (${entry.code}, not ${code})`);
-      }
-    } catch (e) {
-      return fail(`move ${i + 1} (${code}): ${e.message}`);
-    }
-  }
-
-  const res = record.result;
-  if (res !== undefined) {
-    if (typeof res !== 'object' || res === null) errors.push('"result" must be an object');
-    else if (!OUTCOMES.includes(res.outcome)) errors.push(`result.outcome must be one of ${OUTCOMES.join(', ')}`);
-    else {
-      const allowed = res.outcome === 'draw' ? DRAW_REASONS : WIN_REASONS;
-      if (!allowed.has(res.reason)) errors.push(`"${res.reason}" is not a reason for ${res.outcome}`);
-      if (game.result) {
-        if (game.result.outcome !== res.outcome || game.result.reason !== res.reason) {
-          errors.push(`the board says ${game.result.outcome} by ${game.result.reason}, but the record says ${res.outcome} by ${res.reason}`);
-        }
-      } else if (RULE_REASONS.has(res.reason)) {
-        errors.push(`the record claims ${res.reason}, but the final position does not show it`);
-      } else if (res.reason === 'adjudication' && !res.by) {
-        errors.push('an adjudicated result must say who adjudicated (result.by)');
-      }
-    }
-  } else if (game.result) {
-    errors.push(`the game ended by ${game.result.reason}; the record must give the result`);
-  }
-
-  for (const [i, a] of (record.annotations || []).entries()) {
-    if (!Number.isInteger(a?.after) || a.after < 0 || a.after > record.moves.length) {
-      errors.push(`annotation ${i + 1}: "after" must be an integer from 0 to ${record.moves.length}`);
-    }
-    if (a?.visibility !== undefined && !NARROWER[record.view].includes(a.visibility)) {
-      errors.push(`annotation ${i + 1}: a ${record.view} record cannot hold ${a.visibility} annotations`);
-    }
-    for (const k of Object.keys(a ?? {})) {
-      if (!/^[a-z][a-z0-9_]*$/.test(k)) errors.push(`annotation ${i + 1}: member name "${k}" must be lower_snake_case`);
-    }
+    // Something without which the rest cannot be checked.
+    if (!(e instanceof RecordError)) throw e;
+    errors.push(e.message);
+    game = null;
   }
   return { ok: errors.length === 0, errors, game };
+}
+
+/** The result of `read`, or a RecordError that says where in the record it failed. */
+function attempt(where, read) {
+  try {
+    return read();
+  } catch (e) {
+    throw new RecordError(`${where}: ${e.message}`);
+  }
+}
+
+/** The members of the record and their types, as far as the other checks rely on them. */
+function checkShape(record, errors) {
+  const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+  if (!isObject(record)) throw new RecordError('a record must be a JSON object');
+  if (record.format !== FORMAT) throw new RecordError(`"format" must be "${FORMAT}"`);
+  attempt('rules', () => parseRuleset(record.rules));
+  if (!VIEWS.includes(record.view)) throw new RecordError(`"view" must be one of ${VIEWS.join(', ')}`);
+  if (typeof record.start !== 'string' || record.start.split(' ').length !== 6) {
+    throw new RecordError('"start" must be a JPS with exactly 6 fields (the layout belongs in "shuffle")');
+  }
+  if (!Array.isArray(record.moves)) throw new RecordError('"moves" must be an array of move codes');
+  const { tags = {}, shuffle = {}, annotations = [], result = {} } = record;
+  for (const [name, member] of Object.entries({ tags, shuffle, result })) {
+    if (!isObject(member)) throw new RecordError(`"${name}" must be an object`);
+  }
+  if (!Array.isArray(annotations) || !annotations.every(isObject)) {
+    throw new RecordError('"annotations" must be an array of objects');
+  }
+  const unknown = (object, fields) => Object.keys(object).filter((k) => !fields.includes(k));
+  for (const k of unknown(record, RECORD_FIELDS)) {
+    errors.push(`unknown field "${k}": extensions belong in "tags" or in annotations`);
+  }
+  for (const k of unknown(shuffle, SHUFFLE_FIELDS)) errors.push(`unknown shuffle member "${k}"`);
+  for (const k of unknown(result, RESULT_FIELDS)) errors.push(`unknown result member "${k}"`);
+  for (const [k, v] of Object.entries(tags)) {
+    if (!SNAKE_CASE.test(k)) errors.push(`tag name "${k}" must be lower_snake_case`);
+    if (typeof v !== 'string') errors.push(`tag "${k}" must be a string`);
+  }
+}
+
+/** The shuffle: what a view may hold of it, and in an arbiter record that it is genuine. */
+function checkShuffle({ view, start, shuffle = {} }, errors) {
+  const { commitment, layout, salt, seed } = shuffle;
+  if (commitment !== undefined && !/^sha256:[0-9a-f]{64}$/.test(commitment)) {
+    errors.push('shuffle.commitment must be "sha256:" and 64 hex digits');
+  }
+  if (salt !== undefined && !/^[0-9a-f]{64}$/.test(salt)) {
+    errors.push('shuffle.salt must be 64 lowercase hex digits');
+  }
+  if (view !== 'arbiter') {
+    if (layout !== undefined || salt !== undefined || seed !== undefined) {
+      throw new RecordError('only an arbiter record may contain the layout, salt, or seed; '
+        + 'a record with an open shuffle is an arbiter record');
+    }
+    return;
+  }
+  if (typeof layout !== 'string') throw new RecordError('an arbiter record must give shuffle.layout');
+  const pos = attempt('start', () => Position.parse(start));
+  attempt('shuffle.layout', () => pos.setLayout(layout));
+  if (seed !== undefined && attempt('shuffle.seed', () => seededLayout(pos, seed)) !== layout) {
+    errors.push('shuffle.layout is not the layout that shuffle.seed produces');
+  }
+  // Neither can be checked without the other.
+  if (salt !== undefined && commitment !== undefined && !verifyCommitment(commitment, pos.boardField(), layout, salt)) {
+    errors.push('the sealed shuffle does not verify: the commitment does not match board, layout, and salt');
+  }
+}
+
+/** Play the record's moves on `game`: each must be legal and say exactly what the view knows. */
+function checkMoves({ view, moves }, game, errors) {
+  for (const [i, code] of moves.entries()) {
+    const where = `move ${i + 1} (${code})`;
+    const m = attempt(where, () => parseMoveCode(code));
+    if (game.result) throw new RecordError(`${where} comes after the game ended (${game.result.reason})`);
+    if (m.captured !== 0) {
+      const knows = viewKnowsCapture(view, game.turn, game.rules);
+      if (knows && m.captured === UNKNOWN) {
+        errors.push(`${where}: the ${view} view knows this capture disclosure, so it must be written`);
+      }
+      if (!knows && m.captured !== UNKNOWN) {
+        errors.push(`${where}: the ${view} view cannot know this capture disclosure; write ":?"`);
+      }
+    }
+    const entry = attempt(where, () => game.play(m));
+    if (view === 'arbiter' && entry.code !== code) {
+      errors.push(`${where}: arbiter records must spell out every outcome (${entry.code})`);
+    }
+  }
+}
+
+/** The result the record claims, against the one the board decided. */
+function checkResult(claimed, decided, errors) {
+  if (claimed === undefined) {
+    if (decided) errors.push(`the game ended by ${decided.reason}; the record must give the result`);
+    return;
+  }
+  const { outcome, reason, by } = claimed;
+  if (!OUTCOMES.includes(outcome)) {
+    errors.push(`result.outcome must be one of ${OUTCOMES.join(', ')}`);
+    return;
+  }
+  if (!reasonsFor(outcome).has(reason)) errors.push(`"${reason}" is not a reason for ${outcome}`);
+  if (decided) {
+    if (decided.outcome !== outcome || decided.reason !== reason) {
+      errors.push(`the board says ${decided.outcome} by ${decided.reason}, but the record says ${outcome} by ${reason}`);
+    }
+  } else if (RULE_REASONS.has(reason)) {
+    errors.push(`the record claims ${reason}, but the final position does not show it`);
+  } else if (reason === 'adjudication' && !by) {
+    errors.push('an adjudicated result must say who adjudicated (result.by)');
+  }
+}
+
+/** Where the annotations stand, and that none is meant for a wider view than the record's. */
+function checkAnnotations({ view, moves, annotations = [] }, errors) {
+  for (const [i, { after, visibility = view, ...rest }] of annotations.entries()) {
+    const where = `annotation ${i + 1}`;
+    if (!Number.isInteger(after) || after < 0 || after > moves.length) {
+      errors.push(`${where}: "after" must be an integer from 0 to ${moves.length}`);
+    }
+    if (!NARROWER[view].includes(visibility)) {
+      errors.push(`${where}: a ${view} record cannot hold ${visibility} annotations`);
+    }
+    for (const k of Object.keys(rest)) {
+      if (!SNAKE_CASE.test(k)) errors.push(`${where}: member name "${k}" must be lower_snake_case`);
+    }
+  }
 }
 
 /**
@@ -242,45 +253,38 @@ export function validateRecord(record) {
 export function verifyOpenedShuffle(record, layout, salt) {
   const problems = [];
   const start = Position.parse(record.start);
-  const commit = record.shuffle?.commitment;
-  if (!commit) problems.push('the record has no commitment to check against');
-  else if (!verifyCommitment(commit, start.boardField(), layout, salt)) problems.push('the commitment does not match this layout and salt');
-  try {
-    start.setLayout(layout);
-  } catch (e) {
-    problems.push(`layout: ${e.message}`);
-    return { ok: false, problems };
+  const commitment = record.shuffle?.commitment;
+  if (!commitment) problems.push('the record has no commitment to check against');
+  else if (!verifyCommitment(commitment, start.boardField(), layout, salt)) {
+    problems.push('the commitment does not match this layout and salt');
   }
-  const game = new Game(start, { rules: record.rules });
-  for (const [i, code] of record.moves.entries()) {
-    const m = parseMoveCode(code);
-    if (m.captured === UNKNOWN) m.captured = 0;
-    try {
-      game.play(m);
-    } catch (e) {
-      problems.push(`move ${i + 1} (${code}): ${e.message}`);
-      break;
+  try {
+    attempt('layout', () => start.setLayout(layout));
+    const game = new Game(start, { rules: record.rules });
+    for (const [i, code] of record.moves.entries()) {
+      const m = parseMoveCode(code);
+      if (m.captured === UNKNOWN) m.captured = 0;
+      attempt(`move ${i + 1} (${code})`, () => game.play(m));
     }
+  } catch (e) {
+    if (!(e instanceof RecordError)) throw e;
+    problems.push(e.message);
   }
   return { ok: problems.length === 0, problems };
 }
 
 /** Serialize a record as readable JSON: two-space indent, moves wrapped ten to a line. */
 export function formatRecord(record) {
-  const r = orderKeys(record);
-  const lines = ['{'];
-  const keys = Object.keys(r);
-  keys.forEach((k, i) => {
-    const comma = i < keys.length - 1 ? ',' : '';
-    if (k === 'moves') {
+  const members = Object.entries(ordered(record)).map(([name, value]) => {
+    let body = JSON.stringify(value, null, 2).replace(/\n/g, '\n  ');
+    if (name === 'moves' && value.length) {
       const rows = [];
-      for (let j = 0; j < r.moves.length; j += 10) rows.push('    ' + r.moves.slice(j, j + 10).map((m) => JSON.stringify(m)).join(', '));
-      lines.push(r.moves.length ? `  "moves": [\n${rows.join(',\n')}\n  ]${comma}` : `  "moves": []${comma}`);
-    } else {
-      const body = JSON.stringify(r[k], null, 2).replace(/\n/g, '\n  ');
-      lines.push(`  ${JSON.stringify(k)}: ${body}${comma}`);
+      for (let i = 0; i < value.length; i += 10) {
+        rows.push(`    ${value.slice(i, i + 10).map((code) => JSON.stringify(code)).join(', ')}`);
+      }
+      body = `[\n${rows.join(',\n')}\n  ]`;
     }
+    return `  ${JSON.stringify(name)}: ${body}`;
   });
-  lines.push('}');
-  return lines.join('\n') + '\n';
+  return `{\n${members.join(',\n')}\n}\n`;
 }

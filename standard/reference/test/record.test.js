@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import {
   Position, Game, sha256Hex, seededLayout, commitment, verifyCommitment, sealShuffle,
   createRecord, validateRecord, redactRecord, verifyOpenedShuffle, formatRecord,
-  arrangementIndex, arrangementAt, ARRANGEMENTS_PER_SIDE, uniformInt, SeedStream,
+  arrangementIndex, arrangementAt, layoutNumbers, ARRANGEMENTS_PER_SIDE, uniformInt, SeedStream,
 } from '../src/index.js';
 
 /** An independent implementation of the seeded shuffle of Spec 6, using node:crypto. */
@@ -74,6 +74,7 @@ test('layout numbers index all 340,540,200 arrangements, and back', () => {
   assert.equal(arrangementIndex(arrangementAt(0, counts)), 0);
   assert.equal(arrangementIndex(arrangementAt(ARRANGEMENTS_PER_SIDE - 1, counts)), ARRANGEMENTS_PER_SIDE - 1);
   for (const r of [1, 12345, 99999999, 271828182]) assert.equal(arrangementIndex(arrangementAt(r, counts)), r);
+  assert.deepEqual(layoutNumbers('aaeehhrrccsssss' + 'SSSSSCCRRHHEEAA'), { black: 0, red: ARRANGEMENTS_PER_SIDE - 1 });
 });
 
 function sampleGame() {
@@ -121,6 +122,23 @@ test('validation catches leaks, tampering, and false results', () => {
   assert.match(validateRecord(falseResult).errors.join(), /does not show it/);
   const leakedLayout = { ...redactRecord(record, 'red'), shuffle: { ...shuffle } };
   assert.match(validateRecord(leakedLayout).errors.join(), /open shuffle is an arbiter record/);
+});
+
+test('a malformed record is reported as invalid, whatever is wrong with it', () => {
+  const { game, shuffle } = sampleGame();
+  const record = createRecord(game, { view: 'arbiter', shuffle });
+  const errorsWith = (members) => validateRecord({ ...record, ...members }).errors.join();
+  for (const other of [null, undefined, [], 'jgr', 7]) assert.match(validateRecord(other).errors.join(), /JSON object/);
+  for (const other of [null, [], 'x']) {
+    assert.match(errorsWith({ tags: other }), /"tags" must be an object/);
+    assert.match(errorsWith({ shuffle: other }), /"shuffle" must be an object/);
+    assert.match(errorsWith({ result: other }), /"result" must be an object/);
+  }
+  for (const other of [null, {}, 'x', [null]]) {
+    assert.match(errorsWith({ annotations: other }), /"annotations" must be an array of objects/);
+  }
+  for (const seed of ['', 7]) assert.match(errorsWith({ shuffle: { ...shuffle, seed } }), /seed must be a non-empty string/);
+  for (const other of [null, 'h2e2', [7]]) assert.notEqual(errorsWith({ moves: other }), '');
 });
 
 test('a commitment and a salt are checked when an arbiter record has both', () => {

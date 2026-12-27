@@ -18,7 +18,7 @@
 //! So a reveal is applied in two steps, and the sums between them are kept for the outcomes that
 //! follow.
 
-use jieqi_core::{Board, Move, Piece, PieceType, Side};
+use jieqi_core::{Board, Move, MoveCode, Piece, PieceType, Side};
 
 use super::features::{Delta, Facts, MAX_ACTIVE, ORIENTATIONS, Orientation, Raw, stack_of};
 use super::threats::{MAX_CHANGES, MAX_THREATS, Threat, ThreatDelta, ThreatList};
@@ -177,23 +177,17 @@ impl AccumulatorStack {
         }
     }
 
-    /// Records the legal move `mv` about to be made in `pos`. `reveal` and `told` are as for
-    /// [`Pos::make`].
+    /// Records a move about to be made in `pos`, which is as for [`Pos::make`].
     #[inline(always)]
-    pub fn push(
-        &mut self,
-        pos: &Pos,
-        mv: Move,
-        reveal: Option<PieceType>,
-        told: Option<PieceType>,
-    ) {
+    pub fn push(&mut self, pos: &Pos, code: MoveCode) {
         self.top += 1;
         self.entries[self.top].invalidate();
+        let mv = code.mv;
         let change = &mut self.changes[self.top];
-        change.pieces = Delta::of_move(pos, mv, reveal, told);
-        change.reveal = reveal;
+        change.pieces.set(pos, code);
+        change.reveal = code.reveal;
         let before = (Some(mv), pos.key(), pos.limit());
-        if reveal.is_some() && (change.mv, change.key, change.limit) == before {
+        if code.reveal.is_some() && (change.mv, change.key, change.limit) == before {
             // Another outcome of the reveal that was here last.
             if change.progress == Progress::Everything {
                 change.progress = Progress::Left;
@@ -463,99 +457,125 @@ pub fn evaluate_afresh(net: &Network, pos: &Pos) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jieqi_core::{MoveList, Moves, Position};
+    use crate::pos::PosUndo;
+    use jieqi_core::{Disclosure, Position};
+    use jieqi_engine_kit::rng::Rng;
+
+    /// A line of moves, each made on the stack as well.
+    struct Line {
+        net: Network,
+        pos: Pos,
+        stack: AccumulatorStack,
+        undos: Vec<PosUndo>,
+        /// How many evaluations have been compared.
+        checked: usize,
+    }
+
+    impl Line {
+        fn make(&mut self, code: MoveCode) {
+            self.stack.push(&self.pos, code);
+            self.undos.push(self.pos.make(code));
+        }
+
+        fn unmake(&mut self) {
+            self.pos.unmake(self.undos.pop().unwrap());
+            self.stack.pop();
+        }
+
+        /// The stack agrees with sums from scratch.
+        fn check(&mut self) {
+            let afresh = evaluate_afresh(&self.net, &self.pos);
+            assert_eq!(self.stack.evaluate(&self.net, &self.pos), afresh);
+            self.checked += 1;
+        }
+
+        /// The same after a pass.
+        fn check_pass(&mut self) {
+            self.stack.push_null();
+            self.pos.pass();
+            self.check();
+            self.pos.pass();
+            self.stack.pop();
+        }
+    }
 
     #[test]
     fn updates_agree_with_sums_from_scratch() {
-        let net = Network::randomized(3);
-        let mut checked = 0;
-        for game in 0..12u64 {
-            let mut pos = Pos::new(&Position::start());
-            let mut stack = AccumulatorStack::new();
-            stack.reset();
-            let mut rng = 12345u64 ^ game.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-            let mut undos = Vec::new();
+        let mut line = Line {
+            net: Network::randomized(3),
+            pos: Pos::new(&Position::start()),
+            stack: AccumulatorStack::new(),
+            undos: Vec::new(),
+            checked: 0,
+        };
+        for game in 0..12 {
+            let mut rng = Rng::new(game);
+            line.stack.reset();
             for ply in 0..200 {
-                assert_eq!(stack.evaluate(&net, &pos), evaluate_afresh(&net, &pos), "ply {ply}");
-                checked += 1;
-                let mut moves = MoveList::new();
-                pos.board().generate(Moves::All, &mut moves);
+                line.check();
+                let board = line.pos.board();
+                let moves = board.legal_moves();
                 if moves.is_empty() {
                     break;
                 }
-                rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                let mv = moves[(rng >> 33) as usize % moves.len()];
-                let us = pos.turn();
-                let reveal = pos.board().is_dark(mv.from()).then(|| {
-                    pos.pool(us)
-                        .iter()
-                        .nth((rng >> 40) as usize % pos.pool(us).distinct() as usize)
-                        .unwrap()
-                        .0
-                });
-                let told = pos.board().is_dark(mv.to()).then(|| {
-                    let pool = pos.pool(us.opponent());
-                    pool.iter().nth((rng >> 45) as usize % pool.distinct() as usize).unwrap().0
-                });
+                let mv = moves[rng.below(moves.len())];
+                // Any identity in the pool of a dark piece's side.
+                let mut identity = |piece: Option<Piece>| {
+                    let pool = line.pos.pool(piece.filter(|piece| piece.is_dark())?.side());
+                    let (identity, _) = pool.iter().nth(rng.below(pool.distinct() as usize))?;
+                    Some(identity)
+                };
+                let code = MoveCode {
+                    mv,
+                    reveal: identity(board.piece(mv.from())),
+                    disclosure: identity(board.piece(mv.to())).map(Disclosure::Told),
+                };
                 // A chance node looks at every outcome of a reveal in turn, some of them deeper.
-                if let Some(played) = reveal {
-                    for (identity, _) in pos.pool(us).iter().filter(|&(i, _)| i != played) {
-                        stack.push(&pos, mv, Some(identity), told);
-                        let undo = pos.make(mv, Some(identity), told);
+                if let Some(played) = code.reveal {
+                    for (identity, _) in line.pos.pool(line.pos.turn()).iter() {
+                        if identity == played {
+                            continue;
+                        }
+                        line.make(MoveCode { reveal: Some(identity), ..code });
                         if identity.index() % 3 != 0 {
-                            assert_eq!(stack.evaluate(&net, &pos), evaluate_afresh(&net, &pos));
+                            line.check();
                         }
-                        let mut replies = MoveList::new();
-                        pos.board().generate(Moves::Captures, &mut replies);
-                        if let Some(&reply) =
-                            replies.iter().find(|m| !pos.board().is_dark(m.from()))
-                        {
-                            stack.push(&pos, reply, None, None);
-                            let undo = pos.make(reply, None, None);
-                            assert_eq!(stack.evaluate(&net, &pos), evaluate_afresh(&net, &pos));
-                            pos.unmake(undo);
-                            stack.pop();
+                        let board = line.pos.board();
+                        let is_capture = |mv: Move| board.piece(mv.to()).is_some();
+                        let replies = board.legal_moves();
+                        let reply =
+                            replies.iter().find(|m| is_capture(**m) && !board.is_dark(m.from()));
+                        if let Some(&reply) = reply {
+                            line.make(MoveCode::decision(reply));
+                            line.check();
+                            line.unmake();
                         }
-                        pos.unmake(undo);
-                        stack.pop();
+                        line.unmake();
                     }
                     // Then it passes, where the outcomes were.
-                    stack.push_null();
-                    pos.pass();
-                    assert_eq!(stack.evaluate(&net, &pos), evaluate_afresh(&net, &pos));
-                    pos.pass();
-                    stack.pop();
+                    line.check_pass();
                 }
-                stack.push(&pos, mv, reveal, told);
-                undos.push(pos.make(mv, reveal, told));
+                line.make(code);
                 // Now and then evaluate only every other ply, so updates span several moves.
                 if ply % 3 == 0 {
-                    pos.pass();
-                    stack.push_null();
-                    assert_eq!(stack.evaluate(&net, &pos), evaluate_afresh(&net, &pos));
-                    pos.pass();
-                    stack.pop();
+                    line.check_pass();
                 }
                 // And now and then not at all, for longer stretches.
                 if ply % 7 == 3 {
                     for _ in 0..2 {
-                        let mut moves = MoveList::new();
-                        pos.board().generate(Moves::All, &mut moves);
-                        let Some(&mv) = moves.first() else { break };
-                        if pos.board().is_dark(mv.from()) || pos.board().is_dark(mv.to()) {
-                            break;
-                        }
-                        stack.push(&pos, mv, None, None);
-                        undos.push(pos.make(mv, None, None));
+                        let board = line.pos.board();
+                        let moves = board.legal_moves();
+                        let quiet = |m: &&Move| !board.is_dark(m.from()) && !board.is_dark(m.to());
+                        let Some(&mv) = moves.iter().find(quiet) else { break };
+                        line.make(MoveCode::decision(mv));
                     }
                 }
             }
-            while let Some(undo) = undos.pop() {
-                pos.unmake(undo);
-                stack.pop();
-                assert_eq!(stack.evaluate(&net, &pos), evaluate_afresh(&net, &pos));
+            while !line.undos.is_empty() {
+                line.unmake();
+                line.check();
             }
         }
-        assert!(checked > 1000, "{checked}");
+        assert!(line.checked > 5000, "{}", line.checked);
     }
 }

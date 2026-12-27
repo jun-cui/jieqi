@@ -24,6 +24,7 @@ pub mod threats;
 
 use std::fmt;
 use std::path::Path;
+use std::sync::Arc;
 
 use jieqi_engine_kit::memory::{self, Memory, Plain};
 
@@ -230,6 +231,12 @@ impl Network {
         Ok(net)
     }
 
+    /// The same for a file that the user names: a network to share, or an error that names the
+    /// file.
+    pub fn open(path: &str) -> Result<Arc<Network>, String> {
+        Network::load(path).map(Arc::new).map_err(|error| format!("{path}: {error}"))
+    }
+
     /// Reads a network from the bytes of a file.
     pub fn from_bytes(bytes: &[u8]) -> Result<Network, NetError> {
         if bytes.len() < 8 || &bytes[..4] != MAGIC {
@@ -363,7 +370,7 @@ impl Network {
         let mut state = seed;
         // Small enough that outputs stay well inside the score range.
         let mut small = move |range: u64| {
-            (jieqi_engine_kit::rng::splitmix64(&mut state) % (2 * range + 1)) as i64 - range as i64
+            (jieqi_core::splitmix64(&mut state) % (2 * range + 1)) as i64 - range as i64
         };
         let mut weights = memory::zeroed::<Weights>();
         weights.bias.0.iter_mut().for_each(|b| *b = 32 + small(32) as i16);

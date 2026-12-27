@@ -1,11 +1,10 @@
 // Shuffles, seeded layouts, and sealed-shuffle commitments (spec 6).
 
-import { RED, BLACK, DARK, POOL_TYPES, pieceLetter, sideIndex } from './board.js';
-import { BOARD_ORDER } from './position.js';
-import { sha256, sha256Hex, utf8 } from './sha256.js';
+import { RED, BLACK, POOL_TYPES, letterPiece, pieceLetter } from './board.js';
+import { sha256, sha256Hex, toHex, utf8 } from './sha256.js';
 
-export const SEED_DOMAIN = 'jieqi-seed';
-export const COMMIT_DOMAIN = 'jieqi-shuffle';
+const SEED_DOMAIN = 'jieqi-seed';
+const COMMIT_DOMAIN = 'jieqi-shuffle';
 
 export class ShuffleError extends Error {
   constructor(message) {
@@ -76,18 +75,15 @@ export function uniformInt(stream, n) {
 export function drawLayout(pos, stream) {
   let letters = '';
   for (const side of [BLACK, RED]) {
-    const pool = pos.pools[sideIndex(side)];
-    const list = [];
-    for (const t of POOL_TYPES) for (let k = 0; k < pool[t]; k++) list.push(t);
+    const pool = pos.pool(side);
+    const list = POOL_TYPES.flatMap((t) => Array(pool[t]).fill(t));
     for (let i = list.length - 1; i > 0; i--) {
       const j = uniformInt(stream, i + 1);
-      const tmp = list[i];
-      list[i] = list[j];
-      list[j] = tmp;
+      [list[i], list[j]] = [list[j], list[i]];
     }
-    const darks = BOARD_ORDER.filter((p) => pos.board[p] === side * DARK);
-    if (darks.length > list.length) throw new ShuffleError('the pool is smaller than the number of dark pieces');
-    letters += darks.map((p, i) => pieceLetter(side * list[i])).join('');
+    const darks = pos.darkCount(side);
+    if (darks > list.length) throw new ShuffleError('the pool is smaller than the number of dark pieces');
+    letters += list.slice(0, darks).map((t) => pieceLetter(side * t)).join('');
   }
   return letters;
 }
@@ -102,9 +98,7 @@ export function randomLayout(pos) {
 
 /** 32 random bytes as 64 lowercase hex digits. */
 export function makeSalt() {
-  const bytes = new Uint8Array(32);
-  globalThis.crypto.getRandomValues(bytes);
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return toHex(globalThis.crypto.getRandomValues(new Uint8Array(32)));
 }
 
 /**
@@ -124,11 +118,13 @@ export function verifyCommitment(commit, boardField, layout, salt) {
   }
 }
 
-/** Seal a fresh shuffle for a starting position: { layout, salt, commitment }. */
-export function sealShuffle(pos, { seed } = {}) {
+/**
+ * Seal a shuffle for a starting position: { layout, salt, commitment }, and the seed if one is
+ * given. A real game needs a fresh layout and a fresh secret salt, which are the defaults.
+ */
+export function sealShuffle(pos, { seed, salt = makeSalt() } = {}) {
   const layout = seed === undefined ? randomLayout(pos) : seededLayout(pos, seed);
-  const salt = makeSalt();
-  return { layout, salt, commitment: commitment(pos.boardField(), layout, salt), ...(seed === undefined ? {} : { seed }) };
+  return { layout, salt, commitment: commitment(pos.boardField(), layout, salt), ...(seed !== undefined && { seed }) };
 }
 
 // ---------------------------------------------------------------------------
@@ -138,6 +134,12 @@ export function sealShuffle(pos, { seed } = {}) {
 // letters (A < E < H < R < C < S, following the pool order), written per side.
 
 export const ARRANGEMENTS_PER_SIDE = 340540200;
+
+/** The layout numbers of a layout of the starting position: { black, red }. */
+export function layoutNumbers(layout) {
+  const types = [...layout].map((letter) => Math.abs(letterPiece(letter)));
+  return { black: arrangementIndex(types.slice(0, 15)), red: arrangementIndex(types.slice(15)) };
+}
 
 function multinomial(counts) {
   let n = 0;

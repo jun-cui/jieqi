@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   Position, START_JPS, parseMoveCode, formatMoveCode, UNKNOWN, displayMove, revealOdds,
-  unknownCaptured, treeCount, Game, RED, BLACK, seededLayout, oddsFraction,
+  unknownCaptured, treeCount, treeCountByMove, Game, RED, BLACK, seededLayout,
 } from '../src/index.js';
 
 test('JPS round-trips the starting position', () => {
@@ -30,7 +30,7 @@ test('JPS validity: darks on starting points, Generals in palaces, pools within 
   assert.match(Position.parse('3g5/9/9/9/9/4X4/9/9/9/4G4 r A1 - 0 1', { validate: false }).problems()[0], /not one of Red's starting points/);
   assert.match(Position.parse('3g5/9/9/9/9/9/9/9/9/G8 r - - 0 1', { validate: false }).problems()[0], /outside its palace/);
   assert.match(Position.parse('3g5/9/9/9/9/9/9/9/9/RRR1G4 r - - 0 1', { validate: false }).problems()[0], /more than 2/);
-  assert.match(Position.parse('3g5/9/9/9/9/9/9/9/9/X3G4 r - - 0 1', { validate: false }).problems()[0], /pool holds 0 identities for 1/);
+  assert.match(Position.parse('3g5/9/9/9/9/9/9/9/9/X3G4 r - - 0 1', { validate: false }).problems()[0], /Red has more dark pieces \(1\) than identities in its pool \(0\)/);
 });
 
 test('the layout field: one letter per dark piece in board order, matching the pools', () => {
@@ -87,7 +87,8 @@ test('traditional notation in English and Chinese', () => {
 test('reveal odds come from the pool (Spec 8)', () => {
   const odds = revealOdds(Position.start(), RED);
   assert.deepEqual(odds.map((o) => [o.letter, o.count]), [['A', 2], ['E', 2], ['H', 2], ['R', 2], ['C', 2], ['S', 5]]);
-  assert.equal(oddsFraction(Position.start(), BLACK, 'S'), '1/3');
+  const soldier = revealOdds(Position.start(), BLACK).find((o) => o.letter === 'S');
+  assert.deepEqual([soldier.count, soldier.total, soldier.p], [5, 15, 1 / 3]);
 });
 
 test('captured dark pieces stay in the pool of a viewer who was not told', () => {
@@ -105,6 +106,9 @@ test('captured dark pieces stay in the pool of a viewer who was not told', () =>
 test('tree counts from the starting position', () => {
   assert.equal(treeCount(Position.start(), 1), 259);
   assert.equal(treeCount(Position.start(), 2), 66462);
+  const byMove = treeCountByMove(Position.start(), 2);
+  assert.equal(byMove.length, 44);
+  assert.equal(byMove.reduce((sum, { count }) => sum + count, 0), 66462);
   const sealed = Position.start().setLayout(seededLayout(Position.start(), 'example'));
   assert.equal(treeCount(sealed, 1), 44);
 });

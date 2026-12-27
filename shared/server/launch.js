@@ -5,21 +5,30 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { parseArgs } from 'node:util';
 
+/** Where Edge and Chrome may be installed, in the order they are tried. */
 function browsers() {
   if (process.platform === 'win32') {
-    const roots = [process.env['ProgramFiles(x86)'], process.env.ProgramFiles, process.env.LOCALAPPDATA].filter(Boolean);
-    const out = [];
-    for (const r of roots) {
-      out.push(join(r, 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
-      out.push(join(r, 'Google', 'Chrome', 'Application', 'chrome.exe'));
-    }
-    return out;
+    const { ProgramFiles, LOCALAPPDATA } = process.env;
+    return [process.env['ProgramFiles(x86)'], ProgramFiles, LOCALAPPDATA].filter(Boolean).flatMap((dir) => [
+      join(dir, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      join(dir, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    ]);
   }
   if (process.platform === 'darwin') {
-    return ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'];
+    return ['Google Chrome', 'Microsoft Edge'].map((name) => `/Applications/${name}.app/Contents/MacOS/${name}`);
   }
-  return ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge'];
+  return ['google-chrome', 'chromium', 'chromium-browser', 'microsoft-edge'].map((name) => `/usr/bin/${name}`);
+}
+
+/** Starts a program that goes on without this one. If it cannot start, there is still the address, which is printed. */
+function start(command, args, { windowsHide = false } = {}) {
+  try {
+    spawn(command, args, { detached: true, stdio: 'ignore', windowsHide }).on('error', () => {}).unref();
+  } catch {
+    // a program this system refuses to run
+  }
 }
 
 /**
@@ -28,44 +37,32 @@ function browsers() {
  * a browser that is already running ignores the size and place asked for here.
  */
 export function openAppWindow(url, { width = 1250, height = 930, left, top } = {}) {
-  const exe = browsers().find((p) => existsSync(p));
-  const detached = { detached: true, stdio: 'ignore', windowsHide: false };
-  try {
-    if (exe) {
-      const app = new URL(url);
-      app.searchParams.set('app', '1');
-      const args = [`--app=${app}`, `--window-size=${Math.round(width)},${Math.round(height)}`];
-      if (Number.isFinite(left) && Number.isFinite(top)) args.push(`--window-position=${Math.round(left)},${Math.round(top)}`);
-      spawn(exe, args, detached).unref();
-    } else if (process.platform === 'win32') {
-      spawn('cmd', ['/c', 'start', '', url], { ...detached, windowsHide: true }).unref();
-    } else {
-      spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], detached).unref();
-    }
-    return true;
-  } catch {
-    return false;
-  }
+  const browser = browsers().find((path) => existsSync(path));
+  if (browser) {
+    const app = new URL(url);
+    app.searchParams.set('app', '1');
+    const args = [`--app=${app}`, `--window-size=${Math.round(width)},${Math.round(height)}`];
+    if (Number.isFinite(left) && Number.isFinite(top)) args.push(`--window-position=${Math.round(left)},${Math.round(top)}`);
+    start(browser, args);
+  } else if (process.platform === 'win32') {
+    // To cmd an & ends the command, unless a ^ comes before it.
+    start('cmd', ['/c', 'start', '', url.replaceAll('&', '^&')], { windowsHide: true });
+  } else start(process.platform === 'darwin' ? 'open' : 'xdg-open', [url]);
 }
 
 /**
- * Command-line flags shared by both apps: --port N, --no-open, --lan (implies --stay), --stay.
- * Any other --name=value lands in `values`, such as the GUI's --settings=FILE.
+ * The command line of an app: --port N, --no-open, --lan (which implies --stay) and --stay. Any
+ * other --name=value lands in `values`, such as the GUI's --settings=FILE.
  */
-export function parseFlags(argv, defaults) {
-  const flags = { port: defaults.port, open: true, lan: false, stay: false, values: {} };
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    const pair = /^--([\w-]+)=(.*)$/s.exec(a);
-    if (a === '--port') flags.port = Number(argv[++i]) || defaults.port;
-    else if (a === '--no-open') flags.open = false;
-    else if (a === '--lan') flags.lan = true;
-    else if (a === '--stay') flags.stay = true;
-    else if (pair?.[1] === 'port') flags.port = Number(pair[2]) || defaults.port;
-    else if (pair) flags.values[pair[1]] = pair[2];
-  }
-  if (flags.lan) flags.stay = true;
-  return flags;
+export function parseFlags(args, defaults) {
+  const { port, open = true, lan = false, stay = false, ...others } = parseArgs({
+    args,
+    options: { port: { type: 'string' }, open: { type: 'boolean' }, lan: { type: 'boolean' }, stay: { type: 'boolean' } },
+    allowNegative: true,
+    strict: false,
+  }).values;
+  const values = Object.fromEntries(Object.entries(others).filter(([, value]) => typeof value === 'string'));
+  return { port: parseInt(port, 10) || defaults.port, open, lan, stay: stay || lan, values };
 }
 
 /**
@@ -73,13 +70,8 @@ export function parseFlags(argv, defaults) {
  * already, the window opens there and this process ends.
  */
 export function announce(server, { title, open, path = '', size }) {
-  const url = server.url + path.replace(/^\//, '');
-  if (server.existing) {
-    console.log(`${title} is already running at ${server.url}`);
-    if (open) openAppWindow(url, size);
-    process.exit(0);
-  }
-  console.log(`${title}  ${server.url}`);
+  console.log(server.existing ? `${title} is already running at ${server.url}` : `${title}  ${server.url}`);
   if (server.lanUrl) console.log(`On this network: ${server.lanUrl}`);
-  if (open) openAppWindow(url, size);
+  if (open) openAppWindow(server.url + path.replace(/^\//, ''), size);
+  if (server.existing) process.exit(0);
 }

@@ -3,15 +3,7 @@
 use crate::code::Code;
 use crate::piece::{PieceType, Side};
 use crate::point::Point;
-
-/// One step of SplitMix64.
-pub(crate) const fn splitmix64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ z >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ z >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ z >> 31
-}
+use crate::splitmix::splitmix64;
 
 /// `[point][code]`. An empty point keys to zero, so a move that captures and one that does not
 /// update the key in the same way. Dark pieces key by side alone, since their role follows

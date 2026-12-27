@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import filecmp
 import json
-import os
 import shutil
 import signal
 import subprocess
@@ -30,6 +29,7 @@ import time
 from pathlib import Path
 
 from . import report
+from .files import replacing
 from .rating import fit, match_elo
 
 REPO = Path(__file__).resolve().parents[2]
@@ -96,10 +96,32 @@ def scheduled(schedule, g: int, before=None):
     return value
 
 
-def outside_engines(config) -> list:
-    """The outside engines of a configuration, which may name one or a list."""
-    outside = config.get("outside") or []
-    return [outside] if isinstance(outside, dict) else list(outside)
+def summary(output: str) -> dict:
+    """The summary, a line of JSON, that an engine's command ends its output with."""
+    lines = [line for line in output.splitlines() if line.startswith("{")]
+    return json.loads(lines[-1]) if lines else {}
+
+
+def read_state(folder: Path) -> dict:
+    """The state of the run in `folder`, over that of a new one."""
+    state = {
+        "run": folder.name,
+        "generation": 0,
+        "phase": "selfplay",
+        "seconds": 0.0,
+        "generations": {"0": {}},
+        "matches": [],
+        # The matches against outside engines, and what the charts mark.
+        "anchors": [],
+        "events": [],
+        # The tracked settings and the engine's signature of the last session.
+        "settings": {},
+        "engine_signature": None,
+    }
+    path = folder / "state.json"
+    if path.exists():
+        state.update(json.loads(path.read_text(encoding="utf-8")))
+    return state
 
 
 class Stop(Exception):
@@ -144,22 +166,10 @@ class Run:
         else:
             config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
         self.config = config
-        state_path = self.dir / "state.json"
-        if state_path.exists():
-            self.state = json.loads(state_path.read_text(encoding="utf-8"))
-        else:
-            self.state = {
-                "run": name,
-                "generation": 0,
-                "phase": "selfplay",
-                "seconds": 0.0,
-                "generations": {"0": {}},
-                "matches": [],
-                "anchors": [],
-            }
+        self.state = read_state(self.dir)
         self.log_file = open(self.dir / "log.txt", "a", encoding="utf-8")
         self.session_start = time.time()
-        self.seconds_at_start = self.state.get("seconds", 0.0)
+        self.seconds_at_start = self.state["seconds"]
 
     @classmethod
     def build(cls):
@@ -175,8 +185,9 @@ class Run:
 
     # --- what each engine gives ------------------------------------------------------------
 
-    def check(self):
-        """Refuses a run the engine cannot continue, such as one of another network format."""
+    def prepare(self):
+        """Gets the run ready to go on, and refuses one that the engine cannot continue, such as
+        one of another network format."""
 
     def signature(self) -> int | None:
         """A number that changes when the engine's play does and not when it is merely rebuilt,
@@ -211,13 +222,15 @@ class Run:
 
     def save(self):
         self.state["seconds"] = self.seconds_at_start + (time.time() - self.session_start)
-        path = self.dir / "state.json"
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(self.state, indent=1), encoding="utf-8")
-        os.replace(tmp, path)
+        with replacing(self.dir / "state.json") as new:
+            new.write_text(json.dumps(self.state, indent=1), encoding="utf-8")
 
     def gen_info(self, g: int) -> dict:
         return self.state["generations"].setdefault(str(g), {})
+
+    def mark(self, n: int, label: str):
+        """Marks a change on the charts, from generation n on."""
+        self.state["events"].append({"generation": n, "label": label})
 
     def net(self, g: int) -> Path:
         return self.dir / "nets" / f"gen-{g:04d}{self.NET_SUFFIX}"
@@ -228,7 +241,7 @@ class Run:
         command = [str(self.PROGRAM), *map(str, args)]
         # From the repository, where relative paths in the configuration (such as the outside
         # engine's script) are meant to start.
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True, cwd=REPO)
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, encoding="utf-8", cwd=REPO)
         last_save = time.time()
         try:
             while True:
@@ -254,50 +267,36 @@ class Run:
             raise KeyboardInterrupt
         if process.returncode != 0:
             raise RuntimeError(f"{' '.join(command)} failed with code {process.returncode}")
-        lines = [line for line in (out or "").splitlines() if line.startswith("{")]
-        return json.loads(lines[-1]) if lines else {}
+        return summary(out)
 
     # --- rating ----------------------------------------------------------------------------
 
     def match(self, g: int, deadline: float | None):
         """Rates generation g + 1 against generation g, now and then against an older one, and
         against the outside engines that are due."""
-        c = self.config
-        n = g + 1
-        opponents = [(g, c["match_games"])]
+        c, n = self.config, g + 1
+        self.gen_info(n)["match"] = self.generation_match(n, g, c["match_games"], deadline)
         every = c["anchor_every"]
-        if every and n % every == 0 and 0 <= n - every != g:
-            opponents.append((n - every, c["anchor_games"]))
-        for opponent, games in opponents:
-            self.log(f"generation {n}: match against generation {opponent}, {games} games")
-            result = self.play_generations(n, opponent, games, deadline)
-            record = {
-                "a": f"gen-{n:04d}", "b": f"gen-{opponent:04d}",
-                "wins": result["wins"], "draws": result["draws"], "losses": result["losses"],
-                "pentanomial": result.get("pentanomial"),
-            }
-            if "nodes" in result:
-                record["nodes"] = result["nodes"]
-            self.state["matches"] = [
-                m for m in self.state["matches"] if not (m["a"] == record["a"] and m["b"] == record["b"])
-            ] + [record]
-            self.log_match(f"generation {n} vs {opponent}", result)
-            if opponent == g:
-                self.gen_info(n)["match"] = record
-        for outside in outside_engines(c):
+        if every and n % every == 0 and 0 <= n - every < g:
+            self.generation_match(n, n - every, c["anchor_games"], deadline)
+        played = {(a["generation"], a["opponent"]) for a in self.state["anchors"]}
+        for outside in c["outside"]:
             every = outside.get("every", 0)
-            due = every > 0 and n % every == 0 and outside.get("from", 0) <= n <= outside.get("until", 10**9)
-            if due and not any(
-                a["generation"] == n and a.get("opponent") == outside["name"]
-                for a in self.state.get("anchors", [])
-            ):
+            due = every > 0 and n % every == 0 and outside.get("from", 0) <= n <= outside.get("until", n)
+            if due and (n, outside["name"]) not in played:
                 self.outside_match(n, outside, deadline)
-        self.state["generation"] = n
-        self.state["phase"] = "selfplay"
-        self.save()
-        self.report()
-        if c["install"]:
-            self.install(n)
+
+    def generation_match(self, n: int, opponent: int, games: int, deadline: float | None) -> dict:
+        """Plays generation n against an older one, and keeps the result, in the place of an earlier
+        one if a session stopped after it."""
+        self.log(f"generation {n}: match against generation {opponent}, {games} games")
+        result = self.play_generations(n, opponent, games, deadline)
+        players = {"a": f"gen-{n:04d}", "b": f"gen-{opponent:04d}"}
+        record = {**players, **{k: result.get(k) for k in ("wins", "draws", "losses", "pentanomial", "nodes")}}
+        others = [m for m in self.state["matches"] if (m["a"], m["b"]) != (record["a"], record["b"])]
+        self.state["matches"] = [*others, record]
+        self.log_match(f"generation {n} vs {opponent}", result)
+        return record
 
     def log_match(self, label: str, result: dict) -> tuple[float, float]:
         """Logs a match's result from the first player's side; returns its Elo and the half-width
@@ -326,23 +325,18 @@ class Run:
             self.log(f"the outside match could not run ({error}); skipping it")
             return
         elo, half = self.log_match(f"generation {n} vs {outside['name']}", result)
-        self.state.setdefault("anchors", []).append({
+        self.state["anchors"].append({
             "generation": n, "opponent": outside["name"], "wins": result["wins"],
             "draws": result["draws"], "losses": result["losses"], "elo": elo, "error": half / 1.96,
         })
 
     def report(self):
-        ratings = fit(self.state["matches"], "gen-0000") if self.state["matches"] else {"gen-0000": (0.0, 0.0)}
-        compare = {}
+        """Writes progress.html, and the ratings it shows."""
+        ratings = fit(self.state["matches"], "gen-0000")
+        (self.dir / "ratings.json").write_text(json.dumps(ratings, indent=1), encoding="utf-8")
         other = self.config["compare_with"]
-        if other and other != self.name:
-            path = self.dir.parent / other / "state.json"
-            try:
-                theirs = json.loads(path.read_text(encoding="utf-8"))
-                compare = {"run": other, "anchors": theirs.get("anchors", []), "events": theirs.get("events", [])}
-            except (OSError, ValueError):
-                compare = {}
-        report.write(self.dir, self.TITLE, self.state, ratings, self.state.get("anchors", []), compare)
+        compared = read_state(self.dir.parent / other) if other else None
+        report.write(self.dir / "progress.html", self.TITLE, self.state, ratings, compared)
 
     def install(self, g: int):
         """Puts generation g's network next to a copy of the engine (in engines/<run> unless
@@ -356,29 +350,24 @@ class Run:
         """Marks a change since the last session in how training runs (a tracked setting, or the
         engine's play) on the charts, from the next network on."""
         n = self.state["generation"] + 1
-        settings = {k: self.config.get(k) for k in self.TRACKED}
-        signature = self.signature()
-        before = self.state.get("settings")
-        changes = []
-        if before is not None:
-            for k, v in settings.items():
-                if k in before and before[k] != v:
-                    label = self.describe_change(k, before[k], v, n)
-                    if label:
-                        changes.append(label)
-        known = self.state.get("engine_signature")
-        if known is not None and signature is not None and signature != known:
+        before, now = self.state["settings"], {key: self.config[key] for key in self.TRACKED}
+        changes = [
+            self.describe_change(key, before[key], now[key], n)
+            for key in now
+            if key in before and before[key] != now[key]
+        ]
+        known, signature = self.state["engine_signature"], self.signature()
+        if None not in (known, signature) and signature != known:
             changes.append("new search")
-        if changes:
-            label = ", ".join(changes)
-            self.state.setdefault("events", []).append({"generation": n, "label": label})
+        if label := ", ".join(filter(None, changes)):
+            self.mark(n, label)
             self.log(f"from generation {n} on: {label}")
-        self.state["settings"] = settings
+        self.state["settings"] = now
         if signature is not None:
             self.state["engine_signature"] = signature
 
     def run(self, hours: float | None = None, generations: int | None = None):
-        self.check()
+        self.prepare()
         deadline = time.time() + hours * 3600 if hours else None
         stop_generation = self.state["generation"] + generations if generations else None
         self.log(
@@ -391,19 +380,21 @@ class Run:
             while stop_generation is None or self.state["generation"] < stop_generation:
                 if deadline is not None and time.time() >= deadline:
                     raise Stop
-                g = self.state["generation"]
-                phase = self.state["phase"]
+                g, phase = self.state["generation"], self.state["phase"]
                 if phase == "selfplay":
                     self.selfplay(g, deadline)
                     self.state["phase"] = "train"
                 elif phase == "train":
                     self.train(g, deadline)
                     self.state["phase"] = "match"
-                elif phase == "match":
-                    self.match(g, deadline)
                 else:
-                    raise RuntimeError(f"unknown phase {phase}")
+                    self.match(g, deadline)
+                    self.state["generation"], self.state["phase"] = g + 1, "selfplay"
                 self.save()
+                if phase == "match":
+                    self.report()
+                    if self.config["install"]:
+                        self.install(g + 1)
         except Stop:
             self.log("time is up; the run continues from here next time")
         except KeyboardInterrupt:
@@ -425,8 +416,8 @@ def install_program(program: Path, net: Path, target: Path, network: str, log=pr
     The network can always be replaced: the engine reads it whole when it starts."""
     target.mkdir(parents=True, exist_ok=True)
     try:
-        shutil.copy2(net, target / f"{network}.tmp")
-        os.replace(target / f"{network}.tmp", target / network)
+        with replacing(target / network) as new:
+            shutil.copy2(net, new)
     except OSError as error:
         log(f"could not install the network in {target}: {error}")
         return

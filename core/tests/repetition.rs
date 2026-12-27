@@ -104,11 +104,11 @@ fn verdict(stretch: &[Board]) -> Option<Verdict> {
         };
         level[side] = level[side].min(seriousness);
     }
-    let offence = |level| if level == 2 { Reason::PerpetualJiang } else { Reason::PerpetualChase };
+    let offense = |level| if level == 2 { Reason::PerpetualJiang } else { Reason::PerpetualChase };
     Some(match level[0].cmp(&level[1]) {
         Ordering::Equal => Verdict::Draw,
-        Ordering::Greater => Verdict::Offender(Side::Red, offence(level[0])),
-        Ordering::Less => Verdict::Offender(Side::Black, offence(level[1])),
+        Ordering::Greater => Verdict::Offender(Side::Red, offense(level[0])),
+        Ordering::Less => Verdict::Offender(Side::Black, offense(level[1])),
     })
 }
 
@@ -125,10 +125,10 @@ fn forbidden(stretch: &[Board]) -> Vec<(Move, Reason)> {
         after.make_move(mv, None);
         let mut longer = stretch.to_vec();
         longer.push(after);
-        if let Some(Verdict::Offender(side, offence)) = verdict(&longer)
+        if let Some(Verdict::Offender(side, offense)) = verdict(&longer)
             && side == board.turn()
         {
-            forbidden.push((mv, offence));
+            forbidden.push((mv, offense));
         }
     }
     forbidden
@@ -220,9 +220,9 @@ fn games_that_repeat_agree_with_the_rules() {
             let found = verdict(&stretch);
             let drawn = game.result().is_some_and(|result| result.reason() == Reason::Repetition);
             assert_eq!(drawn, found == Some(Verdict::Draw), "{:?}", game.position());
-            if let Some(Verdict::Offender(side, offence)) = found {
+            if let Some(Verdict::Offender(side, offense)) = found {
                 assert_ne!(side, mover, "{:?}", game.position());
-                *events.entry(format!("{side:?} offends by {offence}")).or_default() += 1;
+                *events.entry(format!("{side:?} offends by {offense}")).or_default() += 1;
             }
             if drawn {
                 continue;
@@ -238,8 +238,8 @@ fn games_that_repeat_agree_with_the_rules() {
             found.sort_by_key(|(mv, _)| mv.bits());
             expected.sort_by_key(|(mv, _)| mv.bits());
             assert_eq!(found, expected, "{:?}", game.position());
-            for (_, offence) in &expected {
-                *events.entry(format!("forbidden {offence}")).or_default() += 1;
+            for (_, offense) in &expected {
+                *events.entry(format!("forbidden {offense}")).or_default() += 1;
             }
             let lost = game.result().filter(|result| result.outcome().winner().is_some());
             let by_rule_9_9 = lost.is_some_and(|result| {
@@ -251,10 +251,10 @@ fn games_that_repeat_agree_with_the_rules() {
         *events.entry(result).or_default() += 1;
     }
     println!("{events:?}");
-    for offence in ["perpetual-jiang", "perpetual-chase"] {
-        assert!(events[&format!("forbidden {offence}")] > 10, "{events:?}");
+    for offense in ["perpetual-jiang", "perpetual-chase"] {
+        assert!(events[&format!("forbidden {offense}")] > 10, "{events:?}");
         for side in ["Red", "Black"] {
-            assert!(events[&format!("{side} offends by {offence}")] > 10, "{events:?}");
+            assert!(events[&format!("{side} offends by {offense}")] > 10, "{events:?}");
         }
     }
     assert!(events["draw repetition"] > 10, "{events:?}");

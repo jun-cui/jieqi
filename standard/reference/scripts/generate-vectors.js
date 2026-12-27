@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import {
   Position, Game, START_JPS, RED, BLACK, legalMoves, decisionCode, generalInDanger, displayMove,
   parseMoveCode, revealOdds, unknownCaptured, treeCount, seededLayout, SeedStream, commitment,
-  arrangementIndex, POOL_TYPES, validateRecord, redactRecord, formatRecord,
+  layoutNumbers, sideName, validateRecord, redactRecord, formatRecord,
 } from '../src/index.js';
 import { stringify } from './json.js';
 
@@ -17,6 +17,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const OUT = resolve(here, '..', '..', 'conformance');
 const EXAMPLES = resolve(here, '..', '..', 'examples');
 mkdirSync(resolve(OUT, 'records'), { recursive: true });
+
+/** The layout in which every piece stands on its usual Xiangqi point (spec 6, section 1). */
+const UNSHUFFLED = 'rheaaehrccsssssSSSSSCCRHEAAEHR';
 
 const write = (name, data) => writeFileSync(resolve(OUT, name), stringify(data) + '\n');
 
@@ -36,7 +39,8 @@ const demoPositions = [];
 const validPositions = [
   ['the starting position', START_JPS],
   ['after h2e2=C b7b0=C:? (public view)', 'xxxxgxxxx/9/7x1/x1x1x1x1x/9/9/X1X1X1X1X/1X2C4/9/XcXXGXXXX r A2E2H2R2C1S5 a2e2h2r2c1s5 0 2'],
-  ['the same position, as Black (told the capture was a Horse)', 'xxxxgxxxx/9/7x1/x1x1x1x1x/9/9/X1X1X1X1X/1X2C4/9/XcXXGXXXX r A2E2H1R2C1S5 a2e2h2r2c1s5 0 2'],
+  ['the same position, as Black (told the capture was a Horse)',
+    'xxxxgxxxx/9/7x1/x1x1x1x1x/9/9/X1X1X1X1X/1X2C4/9/XcXXGXXXX r A2E2H1R2C1S5 a2e2h2r2c1s5 0 2'],
   ['revealed Advisor on its starting point', '3g5/9/9/9/9/9/9/9/9/3AG4 r - - 0 1'],
   ['revealed Elephant before the river', '3g5/9/9/9/9/2E6/9/9/9/4G4 r - - 0 1'],
   ['blocked elephant eye', '3g5/9/9/9/3s5/2E6/9/9/9/4G4 r - - 0 1'],
@@ -78,7 +82,7 @@ const describe = (jps) => {
   const pos = Position.parse(jps);
   const pools = {};
   for (const side of [RED, BLACK]) {
-    pools[side === RED ? 'red' : 'black'] = {
+    pools[sideName(side)] = {
       dark_pieces: pos.darkCount(side),
       unknown_captured: unknownCaptured(pos, side),
       odds: Object.fromEntries(revealOdds(pos, side).map((o) => [o.letter, `${o.count}/${o.total}`])),
@@ -94,7 +98,8 @@ const describe = (jps) => {
 };
 
 write('positions.json', {
-  description: 'JPS parsing and validity (Spec 3), legal moves (Spec 1), jiang, results by rule, and reveal odds (Spec 8). legal_moves are decision codes, sorted.',
+  description: 'JPS parsing and validity (Spec 3), legal moves (Spec 1), jiang, results by rule, and reveal odds '
+    + '(Spec 8). legal_moves are decision codes, sorted.',
   valid: validPositions.map(([name, jps]) => ({ name, jps, ...describe(jps) })),
   invalid: invalidPositions.map(([name, jps]) => {
     let accepted = true;
@@ -118,21 +123,30 @@ const addDisplay = (jps, code) => {
 };
 for (const code of ['h2e2=C', 'b0c2=R', 'b2b9=H:?', 'i0i1=S', 'e3e4=S', 'd0e1=A', 'c0e2=E']) addDisplay(START_JPS, code);
 addDisplay('xxxxgxxxx/9/1x5x1/x1x1x1x1x/9/9/X1X1X1X1X/1X2R4/9/XXXXGXXXX b A2E2H2R1C2S5 a2e2h2r2c2s5 0 1', 'h7e7=S');
-for (const code of ['a5a6', 'a0a1', 'a5b5', 'b0c2', 'c0e2', 'd0e1', 'e0e1', 'e0f0']) addDisplay('3g5/9/9/9/R8/9/9/9/9/RHEAG4 r - - 0 1', code);
+for (const code of ['a5a6', 'a0a1', 'a5b5', 'b0c2', 'c0e2', 'd0e1', 'e0e1', 'e0f0']) {
+  addDisplay('3g5/9/9/9/R8/9/9/9/9/RHEAG4 r - - 0 1', code);
+}
 for (const code of ['e5e6', 'c5c6', 'a5b5', 'c3c4']) addDisplay('3g5/9/9/9/S1S1S4/9/2S6/9/9/4G4 r - - 0 1', code);
 {
   const g = new Game(Position.parse(demo.start));
   demo.moves.slice(0, 40).forEach((code) => {
-    display.push({ jps: g.position.toJPS(), move: code, en: displayMove(g.position, code), zh: displayMove(g.position, code, { lang: 'zh' }) });
+    addDisplay(g.position.toJPS(), code);
     g.play(code);
   });
 }
 
 write('moves.json', {
-  description: 'Move code syntax (spec 4, section 2) and traditional notation (spec 4, section 5). The notation is computed from the position before the move.',
+  description: 'Move code syntax (spec 4, section 2) and traditional notation (spec 4, section 5). '
+    + 'The notation is computed from the position before the move.',
   valid_codes: ['h2e2', 'h2e2=R', 'b2b9=C:H', 'b2b9=C:?', 'a0a9:S', 'i9i0:?', 'e0e1'].map((code) => {
     const m = parseMoveCode(code);
-    return { code, from: code.slice(0, 2), to: code.slice(2, 4), reveal: m.reveal ? code.split('=')[1][0] : null, disclosure: m.captured ? code.split(':')[1] : null };
+    return {
+      code,
+      from: code.slice(0, 2),
+      to: code.slice(2, 4),
+      reveal: m.reveal ? code.split('=')[1][0] : null,
+      disclosure: m.captured ? code.split(':')[1] : null,
+    };
   }),
   invalid_codes: ['h2h2', 'h2e2=G', 'h2e2=c', 'h2e2=X', 'h2e2:', 'H2E2', 'h2-e2', 'h2e2=C=R', 'h2e2:H=C', 'j0a0', 'a10a9', 'h2e2 ', ''],
   display,
@@ -149,7 +163,7 @@ const addCount = (name, jps, depth) => {
 };
 addCount('the starting position', START_JPS, 3);
 addCount('the starting position, layout from seed "demo"', `${START_JPS} ${seededLayout(Position.start(), 'demo')}`, 3);
-addCount('the starting position, unshuffled layout', `${START_JPS} rheaaehrccsssssSSSSSCCRHEAAEHR`, 3);
+addCount('the starting position, unshuffled layout', `${START_JPS} ${UNSHUFFLED}`, 3);
 for (const [i, jps] of demoPositions.slice(0, 4).entries()) addCount(`demonstration game, after move ${(i + 1) * 10}`, jps, 2);
 write('tree-counts.json', {
   description: 'Tree counts (Spec 8, section 5). counts[d-1] is the count at depth d.',
@@ -161,18 +175,20 @@ write('tree-counts.json', {
 
 const stream = new SeedStream('demo');
 const words = Array.from({ length: 8 }, () => stream.nextUint32());
-const typesOf = (s) => [...s.toUpperCase()].map((ch) => POOL_TYPES['AEHRCS'.indexOf(ch)]);
 const seeds = ['demo', 'harbor', 'jieqi', '揭棋', 'research-000001'].map((seed) => {
   const layout = seededLayout(Position.start(), seed);
-  return { seed, layout, layout_numbers: { black: arrangementIndex(typesOf(layout.slice(0, 15))), red: arrangementIndex(typesOf(layout.slice(15))) } };
+  return { seed, layout, layout_numbers: layoutNumbers(layout) };
 });
 const board = Position.start().boardField();
 write('shuffle.json', {
   description: 'Seeded layouts from the starting position, stream words, commitments (Spec 6).',
   stream: { seed: 'demo', first_words: words },
   seeded_layouts: seeds,
-  commitments: ['00'.repeat(32), 'ab'.repeat(32)].map((salt) => ({ board, layout: seeds[0].layout, salt, commitment: commitment(board, seeds[0].layout, salt) })),
-  unshuffled: { layout: 'rheaaehrccsssssSSSSSCCRHEAAEHR', layout_numbers: { black: arrangementIndex(typesOf('rheaaehrccsssss')), red: arrangementIndex(typesOf('SSSSSCCRHEAAEHR')) } },
+  commitments: ['00'.repeat(32), 'ab'.repeat(32)].map((salt) => {
+    const { layout } = seeds[0];
+    return { board, layout, salt, commitment: commitment(board, layout, salt) };
+  }),
+  unshuffled: { layout: UNSHUFFLED, layout_numbers: layoutNumbers(UNSHUFFLED) },
 });
 
 // ---------------------------------------------------------------------------
@@ -197,8 +213,9 @@ const games = [
 ].map(([name, start, moves]) => {
   const list = typeof moves === 'string' ? moves.split(' ') : moves;
   const g = Game.fromMoves(Position.parse(start), list);
-  const forbidden = [...g.forbidden()].map(([m, offence]) => [decisionCode(m), offence]).sort();
-  return { name, start, moves: list, final: g.position.toJPS(), forbidden, result: g.result ? { outcome: g.result.outcome, reason: g.result.reason } : null };
+  const forbidden = [...g.forbidden()].map(([m, offense]) => [decisionCode(m), offense]).sort();
+  const result = g.result && { outcome: g.result.outcome, reason: g.result.reason };
+  return { name, start, moves: list, final: g.position.toJPS(), forbidden, result };
 });
 write('games.json', { description: 'Scripted games and the result the rules decide (Spec 1, Rules 8-9).', games });
 
@@ -227,11 +244,13 @@ addRecord('invalid-layout-in-player-view.jgr', opened, false, 'a red-view record
 const wrongResult = { ...redactRecord(arbiter, 'public'), result: { outcome: 'black-win', reason: 'kill' } };
 addRecord('invalid-wrong-result.jgr', wrongResult, false, 'the result contradicts the final position');
 const truncated = { ...redactRecord(arbiter, 'public'), moves: arbiter.moves.slice(0, 20).map((m) => m.replace(/:[AEHRCS]$/, ':?')) };
-addRecord('invalid-missing-result-claim.jgr', { ...truncated, result: { outcome: 'red-win', reason: 'kill' } }, false, 'claims a kill that the board does not show');
+const falseClaim = { ...truncated, result: { outcome: 'red-win', reason: 'kill' } };
+addRecord('invalid-missing-result-claim.jgr', falseClaim, false, 'claims a kill that the board does not show');
 addRecord('valid-unfinished.jgr', (({ result, ...rest }) => rest)(truncated), true, 'an unfinished game has no result');
 const { layout, salt } = arbiter.shuffle;
 const opening = { ...(({ annotations, result, ...rest }) => rest)(arbiter), moves: arbiter.moves.slice(0, 20) };
-addRecord('valid-without-salt.jgr', { ...opening, shuffle: { commitment: arbiter.shuffle.commitment, layout } }, true, 'without a salt the commitment is not checked');
+const unsalted = { ...opening, shuffle: { commitment: arbiter.shuffle.commitment, layout } };
+addRecord('valid-without-salt.jgr', unsalted, true, 'without a salt the commitment is not checked');
 addRecord('valid-without-commitment.jgr', { ...opening, shuffle: { layout, salt } }, true, 'without a commitment the salt is not checked');
 write('records.json', { description: 'Records and whether a conforming reader accepts them (Spec 5, section 5).', records });
 

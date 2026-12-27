@@ -30,17 +30,19 @@ standard ────┤                 │
 
 ## Getting started
 
-You need Node.js 22.12 or newer for the GUI and the arena, and Rust 1.89 or newer for the core. The standard alone needs Node.js 20 and nothing to install.
+You need Node.js 22.12 or newer for the GUI, the arena and the bridge, and Rust 1.89 or newer for the core and the engine. The standard alone needs Node.js 20 and nothing to install.
 
-```powershell
-gui.cmd           # the GUI, in a window of its own (or: npm run gui)
-arena.cmd         # the arena (or: npm run arena)
+```bash
+npm install       # once: it links the packages here to each other, and downloads nothing
+npm run gui       # the GUI, in a window of its own
+npm run arena     # the arena
 ```
+
+On Windows, `gui.cmd` and `arena.cmd` do all of that with a double click.
 
 To play or test against AB-JChess, jqe or an engine of Pikafish's Jieqi branches, put it in `engines/<name>/` with an `engine.json`; [`bridge`](bridge) says how, and where each comes from.
 
 ```bash
-npm install       # once, for the checks
 npm run viewer    # the standard's record viewer, at http://localhost:8080/viewer/
 npm run check     # the tests and checks of every module
 ```

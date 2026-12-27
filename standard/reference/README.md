@@ -49,7 +49,8 @@ console.log(formatRecord(forRed));
 | `src/sha256.js` | SHA-256, for Node and browsers |
 | `src/record.js` | Creating, redacting, validating and formatting records |
 | `engine/` | `jieqi-baseline`, a JEP engine |
-| `host/match.js` | `EngineProcess` (a JEP client) and `runMatch` (a host that also acts as arbiter) |
+| `host/engine.js` | `EngineProcess`, a JEP client, and `analyze`, one analysis by an engine |
+| `host/match.js` | `runMatch`, a host that also acts as arbiter |
 | `bin/jieqi.js` | The `jieqi` command |
 | `scripts/` | The demo, the vector generator and runner, and the schema and documentation checks |
 
@@ -73,7 +74,7 @@ node bin/jieqi.js moves --zh                              # legal moves at the s
 node bin/jieqi.js count --depth 3                         # tree counts: 259, 66462, 13862869
 node bin/jieqi.js shuffle --seed demo                     # a seeded, sealed layout
 node bin/jieqi.js match --seed s1 --depth 2 --out games   # an engine match, written out in all four views
-node bin/jieqi.js validate ../examples/demo-match/*.jgr
+node bin/jieqi.js validate ../examples/demo-match
 node bin/jieqi.js analyze --depth 2 --candidates 3        # the engine's view of the opening
 node bin/jieqi.js serve                                   # the viewer, at http://localhost:8080/viewer/
 ```

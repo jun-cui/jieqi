@@ -13,19 +13,19 @@ const load = (...p) => JSON.parse(readFileSync(join(ROOT, ...p), 'utf8'));
 const typeOf = (v) => (v === null ? 'null' : Array.isArray(v) ? 'array' : Number.isInteger(v) ? 'integer' : typeof v);
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-export function validate(root, schema, value, path = '$') {
+/** Every way in which `value` breaks `schema`, whose references point into `root`. */
+function validate(root, schema, value, path = '$') {
   const errors = [];
   const resolveRef = (ref) => {
     if (!ref.startsWith('#/')) throw new Error(`only local $ref is supported: ${ref}`);
     return ref.slice(2).split('/').reduce((node, key) => node[key.replace(/~1/g, '/').replace(/~0/g, '~')], root);
   };
   const walk = (s, v, p) => {
-    if (s === true) return true;
+    if (s === true) return;
     if (s === false) {
       errors.push(`${p}: not allowed`);
-      return false;
+      return;
     }
-    const before = errors.length;
     if (s.$ref) walk(resolveRef(s.$ref), v, p);
     if (s.type) {
       const types = Array.isArray(s.type) ? s.type : [s.type];
@@ -64,7 +64,6 @@ export function validate(root, schema, value, path = '$') {
     }
     if (s.not && passes(s.not)) errors.push(`${p}: matches a forbidden schema`);
     if (s.if) walk(passes(s.if) ? s.then ?? true : s.else ?? true, v, p);
-    return errors.length === before;
   };
   walk(schema, value, path);
   return errors;

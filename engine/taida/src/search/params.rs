@@ -202,18 +202,6 @@ impl Params {
         }
         Ok(params)
     }
-
-    /// The parameters that differ from the defaults, as `parse` reads them.
-    pub fn changes(&self) -> String {
-        let defaults = Params::default().values();
-        self.values()
-            .into_iter()
-            .zip(defaults)
-            .filter(|((_, v), (_, d))| v != d)
-            .map(|((name, v), _)| format!("{name}={v}"))
-            .collect::<Vec<_>>()
-            .join(",")
-    }
 }
 
 #[cfg(test)]
@@ -223,8 +211,8 @@ mod tests {
     #[test]
     fn parameters_are_read_and_listed() {
         let p = Params::parse("rfp_margin=70, lmp_base=30").unwrap();
-        assert_eq!((p.rfp_margin, p.lmp_base), (70, 30));
-        assert_eq!(p.changes(), "lmp_base=30,rfp_margin=70");
+        assert_eq!(p, Params { rfp_margin: 70, lmp_base: 30, ..Params::default() });
+        assert!(p.values().contains(&("rfp_margin", 70)));
         assert_eq!(Params::parse("").unwrap(), Params::default());
         assert!(Params::parse("nothing=1").is_err());
         assert!(Params::parse("rfp_margin").is_err());

@@ -25,16 +25,16 @@
 //! not told about (spec 8). The board alone does not show a piece's identity, only whether it is
 //! dark; the pools say what a dark piece might be.
 
-use jieqi_core::{Bitboard, Board, Move, Piece, PieceType, Point, Pool, Side};
+use jieqi_core::{Bitboard, Board, MoveCode, Piece, PieceType, Point, Pool, Side};
 
 use crate::pos::Pos;
 
 /// The number of General buckets.
-pub const KING_BUCKETS: usize = 6;
+pub const GENERAL_BUCKETS: usize = 6;
 /// Features in each bucket.
 pub const FEATURES_PER_BUCKET: usize = 1157;
 /// All features.
-pub const FEATURES: usize = KING_BUCKETS * FEATURES_PER_BUCKET;
+pub const FEATURES: usize = GENERAL_BUCKETS * FEATURES_PER_BUCKET;
 /// No position has more active features than this, from either point of view.
 pub const MAX_ACTIVE: usize = 64;
 /// The number of limit-count steps.
@@ -53,7 +53,7 @@ const _: () = assert!(LIMIT + LIMIT_BUCKETS == FEATURES_PER_BUCKET);
 const POOL_BASE: [usize; 6] = [0, 2, 4, 6, 8, 10];
 
 /// The number of views there are: either side's, mirrored or not, with each General bucket.
-pub(crate) const ORIENTATIONS: usize = 4 * KING_BUCKETS;
+pub(crate) const ORIENTATIONS: usize = 4 * GENERAL_BUCKETS;
 
 /// The point a point becomes in each of the four orientations: turned (Black's view) or not,
 /// mirrored or not.
@@ -158,7 +158,7 @@ impl Orientation {
     /// the General bucket.
     #[inline(always)]
     pub(crate) const fn number(self) -> usize {
-        self.table as usize * KING_BUCKETS + self.bucket()
+        self.table as usize * GENERAL_BUCKETS + self.bucket()
     }
 
     /// Two points as `side` (0 Red, 1 Black) sees them, with its home at the bottom, mirrored left to
@@ -329,17 +329,15 @@ impl Delta {
         )
     }
 
-    /// What making `mv` in `pos` changes. `reveal` and `told` are as for [`Pos::make`].
+    /// Becomes what making a move in `pos` changes, which is as for [`Pos::make`].
+    ///
+    /// It is filled in where it stays. Made elsewhere it would be copied there in larger pieces
+    /// than it was written in, and each of them would wait for the writes before it.
     #[inline(always)]
-    pub fn of_move(
-        pos: &Pos,
-        mv: Move,
-        reveal: Option<PieceType>,
-        told: Option<PieceType>,
-    ) -> Delta {
-        let mut delta = Delta::NONE;
-        let (from, to) = (mv.from(), mv.to());
-        let mover = pos.mover(mv);
+    pub fn set(&mut self, pos: &Pos, code: MoveCode) {
+        (self.n_removed, self.n_added, self.refresh) = (0, 0, [false; 2]);
+        let (from, to) = (code.mv.from(), code.mv.to());
+        let mover = pos.mover(code.mv);
         let us = mover.side();
         let captured = pos.board().piece(to);
         // The last of an identity's pool facts, which ends when one leaves the pool.
@@ -348,33 +346,32 @@ impl Delta {
             debug_assert!(count > 0, "an identity that is not in the pool");
             Raw::pool(side, identity, count.saturating_sub(1) as u8)
         };
-        delta.remove(Raw::piece(mover, from));
+        self.remove(Raw::piece(mover, from));
         if let Some(piece) = captured {
-            delta.remove(Raw::piece(piece, to));
-            if let (Piece::Dark(them), Some(identity)) = (piece, told) {
-                delta.remove(last(them, identity));
+            self.remove(Raw::piece(piece, to));
+            if let (Piece::Dark(them), Some(identity)) = (piece, code.told()) {
+                self.remove(last(them, identity));
             }
         }
         // Only a capture resets the limit count (rule 8.3).
         let after = if captured.is_some() { 0 } else { pos.limit() + 1 };
         let (old, new) = (limit_bucket(pos.limit()), limit_bucket(after));
         if old != new {
-            delta.remove(Raw::limit(old));
-            delta.add(Raw::limit(new));
+            self.remove(Raw::limit(old));
+            self.add(Raw::limit(new));
         }
-        delta.shared = [delta.n_removed, delta.n_added];
+        self.shared = [self.n_removed, self.n_added];
         match mover {
             Piece::Dark(_) => {
-                let identity = reveal.expect("a reveal for a dark piece");
-                delta.remove(last(us, identity));
-                delta.add(Raw::piece(Piece::Revealed(us, identity), to));
+                let identity = code.reveal.expect("a reveal for a dark piece");
+                self.remove(last(us, identity));
+                self.add(Raw::piece(Piece::Revealed(us, identity), to));
             }
             Piece::Revealed(_, piece_type) => {
-                delta.add(Raw::piece(mover, to));
-                delta.refresh[us.index()] = piece_type == PieceType::General;
+                self.add(Raw::piece(mover, to));
+                self.refresh[us.index()] = piece_type == PieceType::General;
             }
         }
-        delta
     }
 }
 
@@ -562,7 +559,7 @@ mod tests {
                 palace.contains(&p.row()) && (3..=5).contains(&p.column())
             }) {
                 let o = Orientation::new(side, general);
-                assert!(o.bucket() < KING_BUCKETS);
+                assert!(o.bucket() < GENERAL_BUCKETS);
                 for point in Point::all() {
                     for piece_type in PieceType::ALL {
                         for owner in Side::ALL {
@@ -599,9 +596,10 @@ mod tests {
         let mut position = Position::start();
         let codes = ["h2e2=C", "h7e7=S", "a3a4=R", "b9c7=H", "e0e1", "e9e8", "a4a6:S", "a9a8=R"];
         for text in codes {
-            let code: jieqi_core::MoveCode = text.parse().unwrap();
+            let code: MoveCode = text.parse().unwrap();
             let before = position.clone();
-            let delta = Delta::of_move(&Pos::new(&before), code.mv, code.reveal, code.told());
+            let mut delta = Delta::NONE;
+            delta.set(&Pos::new(&before), code);
             position.play(code).unwrap();
             for side in Side::ALL {
                 if delta.refresh[side.index()] {

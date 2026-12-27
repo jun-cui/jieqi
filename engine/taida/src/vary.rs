@@ -10,19 +10,20 @@
 //! taida vary --from data/gen-0001.jqd,data/gen-0002.jqd --out varied --times 2
 //! ```
 
+use std::fs;
+use std::io;
+use std::iter::repeat_n;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use jieqi_core::{Board, Piece, PieceType, Point, Pool, Side};
 use jieqi_engine_kit::cli::{option, parse};
 use jieqi_engine_kit::rng::Rng;
+use jieqi_engine_kit::threads::{available_threads, run_jobs};
 use serde_json::json;
 
-use crate::data::{FLAG_SAMPLE, RECORD_SIZE, Record, StoredPool, records};
-use crate::nnue::{Network, fnv1a};
+use crate::data::{FLAG_SAMPLE, Judgment, Record, StoredPool, records};
+use crate::nnue::fnv1a;
 use crate::pos::Pos;
-use crate::search::{Searcher, Shared, available_threads};
 
 /// How often a record's changes are drawn anew when they lead to no position worth judging.
 const ATTEMPTS: u32 = 3;
@@ -44,6 +45,10 @@ impl Draft {
         }
         let pools = [RedOwn, RedTrue, BlackOwn, BlackTrue].map(|pool| record.pool(pool));
         Draft { pieces, pools, turn: record.turn() }
+    }
+
+    fn pool(&mut self, which: StoredPool) -> &mut Pool {
+        &mut self.pools[which as usize]
     }
 
     fn board(&self) -> Option<Board> {
@@ -70,7 +75,7 @@ impl Draft {
             let piece = Some(Piece::Revealed(side, now));
             // Its side has only so many of them, on the board or still unknown.
             let shown = self.pieces.iter().filter(|&&p| p == piece).count() as u32;
-            let unknown = self.pools[own_pool(side)].count(now);
+            let unknown = self.pool(StoredPool::own(side)).count(now);
             if now == was || shown + unknown >= u32::from(now.owned()) {
                 return None;
             }
@@ -89,10 +94,17 @@ impl Draft {
         let mv = *moves.get(rng.below(moves.len().max(1)))?;
         if board.is_dark(mv.to()) {
             // Only the capturer sees what it was.
-            self.draw(us.opponent(), false, rng)?;
+            self.draw(us.opponent(), rng)?;
         }
         let mover = if board.is_dark(mv.from()) {
-            Some(Piece::Revealed(us, self.draw(us, true, rng)?))
+            let identity = self.draw(us, rng)?;
+            // Its owner sees it too.
+            let own = self.pool(StoredPool::own(us));
+            if !own.contains(identity) {
+                return None;
+            }
+            own.remove(identity);
+            Some(Piece::Revealed(us, identity))
         } else {
             board.piece(mv.from())
         };
@@ -102,177 +114,123 @@ impl Draft {
         Some(())
     }
 
-    /// The identity of one of `side`'s dark pieces, drawn at random, which leaves the board or is
-    /// revealed; `owner_sees` whether its owner learns it.
-    fn draw(&mut self, side: Side, owner_sees: bool, rng: &mut Rng) -> Option<PieceType> {
-        let (own, truth) = (own_pool(side), own_pool(side) + 1);
-        let mut n = rng.below(self.pools[truth].size().max(1) as usize) as u32;
-        let (identity, _) = self.pools[truth].iter().find(|&(_, count)| {
-            let found = n < count;
-            n = n.saturating_sub(count);
-            found
-        })?;
-        self.pools[truth].remove(identity);
-        if owner_sees {
-            if !self.pools[own].contains(identity) {
-                return None;
-            }
-            self.pools[own].remove(identity);
-        }
+    /// The identity of one of `side`'s dark pieces, which leaves the board or is revealed, drawn
+    /// from its true pool.
+    fn draw(&mut self, side: Side, rng: &mut Rng) -> Option<PieceType> {
+        let pool = self.pool(StoredPool::truth(side));
+        let mut dark = pool.iter().flat_map(|(identity, n)| repeat_n(identity, n as usize));
+        let identity = dark.nth(rng.below(pool.size().max(1) as usize))?;
+        pool.remove(identity);
         Some(identity)
     }
 }
 
-/// The index of `side`'s pool as it knows it itself; the true one comes after it.
-const fn own_pool(side: Side) -> usize {
-    match side {
-        Side::Red => StoredPool::RedOwn as usize,
-        Side::Black => StoredPool::BlackOwn as usize,
+/// A new position made from a recorded one by one to three changes. `None` if they lead to one that
+/// a search would not ask the network about, or could not trust its answer: with a side under
+/// jiang, or a capture that wins something.
+fn vary(record: &Record, rng: &mut Rng) -> Option<Record> {
+    let mut draft = Draft::new(record);
+    let changes = match rng.below(20) {
+        0..10 => 1,
+        10..17 => 2,
+        _ => 3,
+    };
+    for _ in 0..changes {
+        draft.change(rng)?;
     }
-}
-
-/// Makes new positions from recorded ones.
-struct Changer {
-    /// Knows what a capture wins.
-    searcher: Searcher,
-    rng: Rng,
-}
-
-impl Changer {
-    fn new(seed: u64) -> Changer {
-        let net = Arc::new(Network::zero());
-        Changer { searcher: Searcher::new(net, Arc::new(Shared::new(1, 1))), rng: Rng::new(seed) }
+    let (board, pools) = (draft.board()?, draft.pools);
+    let [red, black] = Side::ALL;
+    if board.is_under_jiang(red) || board.is_under_jiang(black) || board.occupied().count() <= 2 {
+        return None;
     }
-
-    /// A new position made from a recorded one by one to three changes. `None` if they lead to one
-    /// that a search would not ask the network about, or could not trust its answer: with a
-    /// side under jiang, or a capture that wins something.
-    fn vary(&mut self, record: &Record) -> Option<Record> {
-        let mut draft = Draft::new(record);
-        let changes = match self.rng.below(20) {
-            0..10 => 1,
-            10..17 => 2,
-            _ => 3,
-        };
-        for _ in 0..changes {
-            draft.change(&mut self.rng)?;
-        }
-        let (board, pools) = (draft.board()?, draft.pools);
-        if board.is_under_jiang(board.turn())
-            || board.is_under_jiang(board.turn().opponent())
-            || board.occupied().count() <= 2
-        {
-            return None;
-        }
-        let first = *board.legal_moves().first()?;
-        let known = [pools[StoredPool::RedOwn as usize], pools[StoredPool::BlackOwn as usize]];
-        self.searcher.set_root_pos(
-            Pos::from_parts(board.clone(), known, record.limit()),
-            None,
-            &[],
-        );
-        if self.searcher.wins_by_capture() {
-            return None;
-        }
-        Some(Record::new(&board, pools, record.limit(), record.ply(), 0, 0, first, FLAG_SAMPLE))
-    }
+    // Any move will do where a record has its best.
+    let judged = Judgment { best: *board.legal_moves().first()?, score: 0, depth: 0 };
+    let known = Side::ALL.map(|side| pools[StoredPool::own(side) as usize]);
+    let pos = Pos::from_parts(board, known, record.limit());
+    (!pos.wins_by_capture())
+        .then(|| Record::new(pos.board(), pools, pos.limit(), record.ply(), judged, FLAG_SAMPLE))
 }
 
 /// Writes positions made from the records of `source` to `out`, `times` as many as there are
 /// records but for those that come to nothing. Returns how many it wrote.
-fn vary_file(source: &Path, out: &Path, times: f64, seed: u64) -> std::io::Result<u64> {
-    let bytes = std::fs::read(source)?;
+fn vary_file(source: &Path, out: &Path, times: f64, seed: u64) -> io::Result<u64> {
+    let bytes = fs::read(source)?;
     // The same file and seed give the same positions, on however many threads.
     let name = source.file_name().unwrap_or_default().to_string_lossy();
-    let mut changer = Changer::new(seed ^ fnv1a(name.as_bytes()));
+    let mut rng = Rng::new(seed ^ fnv1a(name.as_bytes()));
     let mut made = Vec::new();
     for record in records(&bytes) {
-        let tries = (times + changer.rng.next_f64()) as u32;
+        let tries = (times + rng.next_f64()) as u32;
         for _ in 0..tries {
-            if let Some(new) = (0..ATTEMPTS).find_map(|_| changer.vary(&record)) {
-                made.extend_from_slice(&new.0);
-            }
+            made.extend((0..ATTEMPTS).find_map(|_| vary(&record, &mut rng)));
         }
     }
     // Under another name until it is whole.
     let partial = out.with_extension("tmp");
-    std::fs::write(&partial, &made)?;
-    std::fs::rename(&partial, out)?;
-    Ok((made.len() / RECORD_SIZE) as u64)
+    fs::write(&partial, Record::bytes(&made))?;
+    fs::rename(&partial, out)?;
+    Ok(made.len() as u64)
 }
 
 /// `taida vary --from FILE,... --out FOLDER`: a file of new positions, `varied-NAME`, for every
 /// file of records.
-pub fn vary_command(args: &[String]) -> Result<(), String> {
-    let sources: Vec<&Path> = option(args, "--from")
-        .ok_or("vary needs --from FILE,...")?
-        .split(',')
-        .map(|file| Path::new(file.trim()))
-        .collect();
+pub fn command(args: &[String]) -> Result<(), String> {
+    let sources = option(args, "--from").ok_or("vary needs --from FILE,...")?;
+    let sources: Vec<&Path> = sources.split(',').map(|file| Path::new(file.trim())).collect();
     let folder = Path::new(option(args, "--out").ok_or("vary needs --out FOLDER")?);
     let times: f64 = parse(args, "--times", 1.0)?;
     let seed: u64 = parse(args, "--seed", 1)?;
-    let threads: usize = parse(args, "--threads", available_threads())?;
-    std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let (next, positions) = (AtomicUsize::new(0), AtomicU64::new(0));
-    let work = || {
-        while let Some(source) = sources.get(next.fetch_add(1, Ordering::Relaxed)) {
+    let threads = parse(args, "--threads", available_threads())?;
+    fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let made = run_jobs(
+        sources.len() as u64,
+        threads,
+        |_| (),
+        |(), index| {
+            let source = sources[index as usize];
             let name = source.file_name().ok_or("vary needs files")?.to_string_lossy();
-            let made = vary_file(source, &folder.join(format!("varied-{name}")), times, seed)
-                .map_err(|e| format!("{}: {e}", source.display()))?;
-            positions.fetch_add(made, Ordering::Relaxed);
-        }
-        Ok::<(), String>(())
-    };
-    std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads.max(1)).map(|_| scope.spawn(work)).collect();
-        workers.into_iter().try_for_each(|w| w.join().expect("a thread panicked"))
-    })?;
-    println!("{}", json!({ "files": sources.len(), "positions": positions.into_inner() }));
+            vary_file(source, &folder.join(format!("varied-{name}")), times, seed)
+                .map_err(|e| format!("{}: {e}", source.display()))
+        },
+    )?;
+    println!("{}", json!({ "files": sources.len(), "positions": made.iter().sum::<u64>() }));
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use jieqi_engine_kit::table::Table;
+
     use super::*;
     use crate::data::Knowledge;
-    use jieqi_core::{Game, Position, Ruleset, seeded_layout};
 
     /// Records of a game of random moves.
     fn random_game(seed: &str, plies: u32) -> Vec<Record> {
-        let start = Position::start();
-        let layout = seeded_layout(&start, seed).unwrap();
-        let mut game = Game::with_layout(start, layout, Ruleset::JIEQI).unwrap();
+        let mut table = Table::seeded(seed);
         let mut rng = Rng::new(7);
         let mut out = Vec::new();
         for ply in 0..plies {
-            let moves = game.legal_moves();
-            if moves.is_empty() || game.result().is_some() {
+            let moves = table.arbiter.legal_moves();
+            if moves.is_empty() {
                 break;
             }
-            let mv = moves[rng.below(moves.len())];
-            let p = game.position_for(jieqi_core::View::Arbiter);
-            let red = game.position_for(jieqi_core::View::Red);
-            let black = game.position_for(jieqi_core::View::Black);
-            let pools = [
-                red.pool(Side::Red),
-                black.pool(Side::Red),
-                black.pool(Side::Black),
-                red.pool(Side::Black),
-            ];
-            out.push(Record::new(p.board(), pools, p.limit_count(), ply, 0, 1, mv, 0));
-            game.play(mv.into()).unwrap();
+            let best = moves[rng.below(moves.len())];
+            let (position, judged) =
+                (table.arbiter.position(), Judgment { best, score: 0, depth: 1 });
+            let limit = position.limit_count();
+            out.push(Record::new(position.board(), table.pools(), limit, ply, judged, 0));
+            table.play(best);
         }
         out
     }
 
     #[test]
     fn varied_positions_are_sound_and_new() {
-        let mut changer = Changer::new(1);
+        let mut rng = Rng::new(1);
         let mut made = 0;
         for record in random_game("vary", 120) {
             for _ in 0..20 {
-                let Some(new) = changer.vary(&record) else { continue };
+                let Some(new) = vary(&record, &mut rng) else { continue };
                 made += 1;
                 let board = new.board().expect("a valid board");
                 assert!(!board.is_under_jiang(Side::Red) && !board.is_under_jiang(Side::Black));

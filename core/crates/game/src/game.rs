@@ -26,8 +26,8 @@ pub fn rule_result(position: &Position, stretch: &[Undo]) -> Option<GameResult> 
     if let Some(result) = repetition_result(board, stretch) {
         return Some(result);
     }
-    if let Some(offence) = cannot_change(board, stretch) {
-        return Some(GameResult::win(turn.opponent(), offence));
+    if let Some(offense) = cannot_change(board, stretch) {
+        return Some(GameResult::win(turn.opponent(), offense));
     }
     if position.limit_count() >= MOVE_LIMIT {
         return Some(GameResult::draw(Reason::MoveLimit));
@@ -156,7 +156,7 @@ impl Game {
     }
 
     /// The moves that rules 3 to 6 allow in the current position but the repetition rules
-    /// forbid, each with the offence it would commit (rule 9.8). They do not depend on whether
+    /// forbid, each with the offense it would commit (rule 9.8). They do not depend on whether
     /// the game is over; after a loss by rule 9.9 they are why.
     pub fn forbidden_moves(&self) -> Vec<(Move, Reason)> {
         forbidden_moves(self.position.board(), &self.stretch)
@@ -171,9 +171,9 @@ impl Game {
         let code = self.outcome(code)?;
         let board = self.position.board();
         if board.is_legal(code.mv)
-            && let Some(offence) = forbidden(board, &self.stretch, code.mv)
+            && let Some(offense) = forbidden(board, &self.stretch, code.mv)
         {
-            return Err(PlayError::Forbidden(offence));
+            return Err(PlayError::Forbidden(offense));
         }
         let side = self.turn();
         let undo = self.position.play(code)?.board();
@@ -189,26 +189,19 @@ impl Game {
     }
 
     /// The outcome of a decision, which the layout supplies in the arbiter's game.
-    fn outcome(&self, mut code: MoveCode) -> Result<MoveCode, PlayError> {
-        if let Some(layout) = &self.layout {
-            let board = self.position.board();
-            let dark = |point| if board.is_dark(point) { layout.identity(point) } else { None };
-            let reveal = dark(code.mv.from());
-            if code.reveal.is_some() && code.reveal != reveal {
-                return Err(PlayError::AgainstLayout);
-            }
-            let captured = dark(code.mv.to()).map(Disclosure::Told);
-            match code.disclosure {
-                None | Some(Disclosure::Unknown) if captured.is_some() => {}
-                given if given == captured => {}
-                _ => return Err(PlayError::AgainstLayout),
-            }
-            (code.reveal, code.disclosure) = (reveal, captured);
-        }
-        if self.rules.open_capture && code.disclosure == Some(Disclosure::Unknown) {
-            return Err(PlayError::OpenCapture);
-        }
-        Ok(code)
+    fn outcome(&self, code: MoveCode) -> Result<MoveCode, PlayError> {
+        let Some(layout) = &self.layout else {
+            let open = self.rules.open_capture && code.disclosure == Some(Disclosure::Unknown);
+            return if open { Err(PlayError::OpenCapture) } else { Ok(code) };
+        };
+        let outcome = layout.outcome(self.position.board(), code.mv);
+        let agrees = (code.reveal.is_none() || code.reveal == outcome.reveal)
+            && match code.disclosure {
+                None => true,
+                Some(Disclosure::Unknown) => outcome.disclosure.is_some(),
+                told => told == outcome.disclosure,
+            };
+        if agrees { Ok(outcome) } else { Err(PlayError::AgainstLayout) }
     }
 
     /// Ends the game for a reason that the board does not decide: resignation, agreement, time,
@@ -281,10 +274,10 @@ impl fmt::Display for PlayError {
             PlayError::NotOver => {
                 f.write_str("the board decides this result, and does not show it")
             }
-            PlayError::Forbidden(offence) => write!(
+            PlayError::Forbidden(offense) => write!(
                 f,
                 "the move is forbidden: it would repeat the position with the mover as the \
-                 offender by {offence} (rule 9.8), so another move must be played"
+                 offender by {offense} (rule 9.8), so another move must be played"
             ),
         }
     }

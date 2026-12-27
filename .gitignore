@@ -10,7 +10,6 @@ __pycache__/
 
 # npm
 node_modules/
-*.log.tmp
 
 # The GUI's settings and the arena's matches
 /gui/settings.json
