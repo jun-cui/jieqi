@@ -3,7 +3,7 @@
 Play and analyze Jieqi with any engine that speaks JEP ([spec 7](../standard/spec/07-engine-protocol.md)).
 
 ```powershell
-gui.cmd          # or: npm run gui
+.\gui.cmd        # or: npm run gui
 ```
 
 It opens as a window of its own (Edge or Chrome in app mode) and stops when that window closes. The engines run on this computer; the page talks to them through a small local server that only answers on 127.0.0.1. With `--lan` it also serves the local network, so a phone can use the engines of the PC: it prints an address with a key, and only browsers that opened that address get in. One window runs engines at a time: opening another one (or a game sent from the arena) takes them over, and the older window says so.
@@ -58,20 +58,40 @@ The GUI never runs an engine from where it is: each build is copied once to `%TE
 ## Code
 
 ```
-server.js        the local server: the page, the engine list, an engine process per panel
-web/app.js       the toolbar, the board, the game and the engines' turns
-web/clock.js     the game clock: the time control, and what each side has left at every move
-web/engines.js   engine panels
-web/arrows.js    the engines' arrows on the board
-web/panels.js    the Moves and Position tabs
-web/dialogs.js   dialogs: settings, engines, saving a record, picking a game of a collection, keys
-web/tree.js      the game tree: variations, knowledge views, known layouts, records
-web/jieqi.js     helpers on top of the standard's reference: copies of games, captured pieces, notation
-web/session.js   the host side of JEP, over the page's WebSocket
-web/editor.js    the position editor
-web/picker.js    choosing a reveal
-web/sound.js     the sounds of moves and captures
-web/window.js    the window: fitted to the screen the first time, then as you left it
+server.js              the local server: the page, the engine list, the settings, games from the arena
+engine-host.js         the engines' processes, one per panel, and what goes over the page's WebSocket
+browse.js              Windows' own Open dialog
+
+web/app.js             the page: the game on the board, and the parts of the app together
+web/stage.js           the board, and what stands around it: names, hidden pieces, clocks, scores, captures
+web/toolbar.js         the toolbar, its menu and the status line
+web/tabs.js            the panel beside the board: the engines, or a tab, or the editor
+web/moves-tab.js       the Moves tab
+web/position-tab.js    the Position tab
+web/editor.js          the position editor
+web/picker.js          choosing a reveal
+web/dialogs.js         dialogs: the settings, the time, the keys
+web/engines-dialog.js  the list of engines, and adding one
+web/files.js           opening, pasting, copying and saving games and positions
+web/keys.js            the keys
+
+web/tree.js            the game tree: variations, knowledge views, known layouts, records
+web/moves.js           making moves, by hand, by an engine or along a line, and going through the game
+web/players.js         who plays each side: the engines' turns, and the clock that runs with them
+web/clock.js           the game clock: the time control, and what each side has left at every move
+
+web/engines.js         the engine panels together: analyzing, going through a game, new builds
+web/slot.js            an engine panel; slot-view.js draws it, slot-options.js is its settings
+web/session.js         the host side of JEP, over the page's WebSocket
+web/output.js          what an engine has said of a position
+web/networks.js        which network an engine is given, and whether it runs that one
+web/arrows.js          the engines' arrows on the board
+
+web/jieqi.js           helpers on top of the standard's reference: sides, views, captured pieces, notation
+web/words.js           scores and results in words
+web/settings.js        the settings and their defaults
+web/sound.js           the sounds of moves and captures
+web/window.js          the window: fitted to the screen the first time, then as you left it
 ```
 
 The board, the local server and the engine list are shared with the arena, in [`shared`](../shared). Settings are kept in `gui/settings.json`. `npm test -w jieqi-gui` runs the tests.

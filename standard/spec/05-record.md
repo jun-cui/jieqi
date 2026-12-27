@@ -38,7 +38,7 @@ The public record of the example game in [`examples/demo-match`](../examples/dem
   "annotations": [
     { "after": 0, "visibility": "public", "comment": "Sealed shuffle sha256:78c65e15…" }
   ],
-  "result": { "outcome": "red-win", "reason": "perpetual-jiang" }
+  "result": { "outcome": "black-win", "reason": "trap" }
 }
 ```
 

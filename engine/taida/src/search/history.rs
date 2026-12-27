@@ -1,20 +1,39 @@
 //! What earlier searches learned: which moves tend to be good, for ordering moves, and how far
 //! static evaluations tend to be off.
 
-use jieqi_core::{Bitboard, Board, Move, Piece, PieceType, Point, Side};
+use jieqi_core::{Bitboard, Board, Move, Piece, PieceType, Point, Side, splitmix64};
 
+use super::params::Params;
 use crate::score::Score;
 
 /// The largest magnitude a history entry reaches.
 const MAX: i32 = 16_384;
 
-/// A piece as the histories tell pieces apart: its side, and its type, or "dark" (whose role
-/// the point already gives). 16 kinds.
+/// How many kinds of pieces the histories tell apart: of each side the seven types, and dark ones,
+/// whose role the point they stand on already gives.
+const KINDS: usize = 16;
+
+/// The kind of a piece.
 #[inline(always)]
-pub fn kind(piece: Piece) -> usize {
+fn kind(piece: Piece) -> usize {
     match piece {
         Piece::Dark(side) => side.index() * 8 + 7,
         Piece::Revealed(side, piece_type) => side.index() * 8 + piece_type.index(),
+    }
+}
+
+/// A move as the histories know it: the kind of the piece that made it, and where it went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Played(usize);
+
+impl Played {
+    /// How many there are.
+    const COUNT: usize = KINDS * Point::COUNT;
+
+    /// A move of `piece` to `to`.
+    #[inline(always)]
+    pub fn new(piece: Piece, to: Point) -> Played {
+        Played(kind(piece) * Point::COUNT + to.index())
     }
 }
 
@@ -31,15 +50,16 @@ pub struct Histories {
     /// Quiet moves by side, by whether the point they leave and the one they reach are attacked,
     /// and by move: a move that saves a piece is another matter than the same move of a safe one.
     quiets: Vec<i16>,
-    /// By moving piece kind, destination and captured piece kind.
+    /// Captures by the move and the kind of the piece it takes.
     captures: Vec<i16>,
-    /// By the previous move's piece kind and destination, then this move's.
-    continuation: Vec<i16>,
-    /// The move that refuted a move last time, by its piece kind and destination.
+    /// Quiet moves by an earlier move and the move itself: a row for every earlier move.
+    continuation: Vec<[i16; Played::COUNT]>,
+    /// The rows of `continuation` that may hold anything. A search of a few thousand nodes uses
+    /// one in ten, and to fade the whole table, 4 MB, would take as long as to search 300 nodes.
+    rows_used: Vec<bool>,
+    /// By a move, the one that refuted it last time.
     counter: Vec<Option<Move>>,
 }
-
-const PIECE_TO: usize = 16 * Point::COUNT;
 
 impl Default for Histories {
     fn default() -> Histories {
@@ -52,18 +72,27 @@ impl Histories {
     pub fn new() -> Histories {
         Histories {
             quiets: vec![0; 2 * 4 * Point::COUNT * Point::COUNT],
-            captures: vec![0; PIECE_TO * 16],
-            continuation: vec![0; PIECE_TO * PIECE_TO],
-            counter: vec![None; PIECE_TO],
+            captures: vec![0; Played::COUNT * KINDS],
+            continuation: vec![[0; Played::COUNT]; Played::COUNT],
+            rows_used: vec![false; Played::COUNT],
+            counter: vec![None; Played::COUNT],
         }
     }
 
     /// Keeps this many percent of what the last search learned, for a new one.
     pub fn fade(&mut self, percent: i32) {
-        for table in [&mut self.quiets, &mut self.captures, &mut self.continuation] {
-            for entry in table.iter_mut() {
+        // Says whether anything is left.
+        let fade = |entries: &mut [i16]| {
+            let rest = entries.iter_mut().fold(0, |rest, entry| {
                 *entry = (i32::from(*entry) * percent / 100) as i16;
-            }
+                rest | *entry
+            });
+            rest != 0
+        };
+        fade(&mut self.quiets);
+        fade(&mut self.captures);
+        for (row, used) in self.continuation.iter_mut().zip(&mut self.rows_used) {
+            *used = *used && fade(row);
         }
     }
 
@@ -71,7 +100,8 @@ impl Histories {
     pub fn clear(&mut self) {
         self.quiets.fill(0);
         self.captures.fill(0);
-        self.continuation.fill(0);
+        self.continuation.fill([0; Played::COUNT]);
+        self.rows_used.fill(false);
         self.counter.fill(None);
     }
 
@@ -83,13 +113,8 @@ impl Histories {
     }
 
     #[inline(always)]
-    fn capture_index(piece: usize, to: Point, captured: usize) -> usize {
-        piece_to((piece, to)) * 16 + captured
-    }
-
-    #[inline(always)]
-    fn continuation_index(previous: (usize, Point), piece: usize, to: Point) -> usize {
-        piece_to(previous) * PIECE_TO + piece_to((piece, to))
+    fn capture_index(capture: Played, victim: Piece) -> usize {
+        capture.0 * KINDS + kind(victim)
     }
 
     /// The history of a quiet move where the other side attacks the points of `attacked`.
@@ -104,54 +129,42 @@ impl Histories {
         gravity(&mut self.quiets[Self::quiet_index(side, mv, attacked)], bonus);
     }
 
-    /// The history of a capture.
+    /// The history of a capture of `victim`.
     #[inline(always)]
-    pub fn capture(&self, piece: usize, to: Point, captured: usize) -> i32 {
-        i32::from(self.captures[Self::capture_index(piece, to, captured)])
+    pub fn capture(&self, capture: Played, victim: Piece) -> i32 {
+        i32::from(self.captures[Self::capture_index(capture, victim)])
     }
 
     /// Updates the history of a capture.
     #[inline(always)]
-    pub fn update_capture(&mut self, piece: usize, to: Point, captured: usize, bonus: i32) {
-        gravity(&mut self.captures[Self::capture_index(piece, to, captured)], bonus);
+    pub fn update_capture(&mut self, capture: Played, victim: Piece, bonus: i32) {
+        gravity(&mut self.captures[Self::capture_index(capture, victim)], bonus);
     }
 
-    /// The continuation history of a move by `piece` to `to` after `previous`, a piece kind and
-    /// destination.
+    /// The history of a quiet move one or two plies after an earlier one.
     #[inline(always)]
-    pub fn continuation(&self, previous: (usize, Point), piece: usize, to: Point) -> i32 {
-        i32::from(self.continuation[Self::continuation_index(previous, piece, to)])
+    pub fn continuation(&self, earlier: Played, played: Played) -> i32 {
+        i32::from(self.continuation[earlier.0][played.0])
     }
 
     /// Updates a continuation history.
     #[inline(always)]
-    pub fn update_continuation(
-        &mut self,
-        previous: (usize, Point),
-        piece: usize,
-        to: Point,
-        bonus: i32,
-    ) {
-        gravity(&mut self.continuation[Self::continuation_index(previous, piece, to)], bonus);
+    pub fn update_continuation(&mut self, earlier: Played, played: Played, bonus: i32) {
+        gravity(&mut self.continuation[earlier.0][played.0], bonus);
+        self.rows_used[earlier.0] = true;
     }
 
     /// The move that answered `previous` well last time.
     #[inline(always)]
-    pub fn counter(&self, previous: (usize, Point)) -> Option<Move> {
-        self.counter[piece_to(previous)]
+    pub fn counter(&self, previous: Played) -> Option<Move> {
+        self.counter[previous.0]
     }
 
     /// Remembers the answer to `previous`.
     #[inline(always)]
-    pub fn set_counter(&mut self, previous: (usize, Point), mv: Move) {
-        self.counter[piece_to(previous)] = Some(mv);
+    pub fn set_counter(&mut self, previous: Played, mv: Move) {
+        self.counter[previous.0] = Some(mv);
     }
-}
-
-/// The index of a piece kind and a point among the `PIECE_TO` pairs.
-#[inline(always)]
-fn piece_to((piece, to): (usize, Point)) -> usize {
-    piece * Point::COUNT + to.index()
 }
 
 /// How far off static evaluations have lately been, as the searches of the same positions found.
@@ -164,19 +177,8 @@ pub struct Corrections {
     /// By whose pieces they are (the side to move's first), side to move, and a hash of where
     /// they stand.
     pieces: Vec<i16>,
-    /// By the kind of the piece that made the last move, and where it went.
+    /// By the last move.
     moved: Vec<i16>,
-}
-
-/// How much each kind of correction counts, in percent.
-#[derive(Clone, Copy)]
-pub struct CorrectionWeights {
-    /// That of the structure (the search's parameter `corr_structure`).
-    pub structure: i32,
-    /// That of each side's pieces (`corr_pieces`).
-    pub pieces: i32,
-    /// That of the last move (`corr_moved`).
-    pub moved: i32,
 }
 
 /// Where a position's corrections are.
@@ -184,7 +186,7 @@ pub struct CorrectionWeights {
 pub struct CorrectionIndex {
     structure: usize,
     pieces: [usize; 2],
-    moved: Option<usize>,
+    moved: Option<Played>,
 }
 
 /// Hashes of sets of points have this many bits.
@@ -193,15 +195,10 @@ const HASH_BITS: u32 = 14;
 /// Random odd numbers to hash sets of points with, two for each set.
 static HASH_FACTORS: [[u64; 2]; 7] = {
     let mut factors = [[0; 2]; 7];
-    let mut state = 0u64;
+    let mut state = 0;
     let mut i = 0;
     while i < 14 {
-        // SplitMix64.
-        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut x = state;
-        x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        factors[i / 2][i % 2] = (x ^ (x >> 31)) | 1;
+        factors[i / 2][i % 2] = splitmix64(&mut state) | 1;
         i += 1;
     }
     factors
@@ -237,7 +234,7 @@ impl Corrections {
         Corrections {
             structure: vec![0; 2 << HASH_BITS],
             pieces: vec![0; 4 << HASH_BITS],
-            moved: vec![0; PIECE_TO],
+            moved: vec![0; Played::COUNT],
         }
     }
 
@@ -248,11 +245,11 @@ impl Corrections {
         self.moved.fill(0);
     }
 
-    /// Where the corrections of a position are that `previous` led to, a piece kind and
-    /// destination (none after a pass).
+    /// Where the corrections of a position are that `previous` led to, `None` after a pass.
     #[inline(always)]
-    pub fn index(board: &Board, us: Side, previous: Option<(usize, Point)>) -> CorrectionIndex {
+    pub fn index(board: &Board, previous: Option<Played>) -> CorrectionIndex {
         use PieceType::*;
+        let us = board.turn();
         let (red, dark) = (board.side(Side::Red), board.dark());
         let [soldiers, advisors, elephants] = [Soldier, Advisor, Elephant].map(|t| board.movers(t));
         let of_red = [soldiers, advisors, elephants].map(|points| points & red);
@@ -266,60 +263,97 @@ impl Corrections {
         CorrectionIndex {
             structure: at(0, structure),
             pieces: [at(0, pieces(us)), at(1, pieces(us.opponent()))],
-            moved: previous.map(piece_to),
+            moved: previous,
         }
     }
 
-    /// What to add to a static evaluation.
+    /// What to add to a static evaluation: of each kind of correction, the percentage that the
+    /// search's parameters say.
     #[inline(always)]
-    pub fn get(&self, at: CorrectionIndex, weights: CorrectionWeights) -> Score {
+    pub fn get(&self, at: CorrectionIndex, p: &Params) -> Score {
         let structure = i32::from(self.structure[at.structure]);
         let pieces: i32 = at.pieces.iter().map(|&at| i32::from(self.pieces[at])).sum();
-        let moved = at.moved.map_or(0, |at| i32::from(self.moved[at]));
-        (structure * weights.structure + pieces * weights.pieces + moved * weights.moved)
+        let moved = at.moved.map_or(0, |played| i32::from(self.moved[played.0]));
+        (structure * p.corr_structure + pieces * p.corr_pieces + moved * p.corr_moved)
             / (100 * Self::UNIT)
     }
 
-    /// Learns that a search of `depth` plies found the evaluation `off` too low: moves what was
-    /// learned toward that by `depth / slowness`.
+    /// Learns that a search of `depth` plies found the evaluation `off` too low.
     #[inline(always)]
-    pub fn learn(&mut self, at: CorrectionIndex, off: Score, depth: i32, slowness: i32) {
+    pub fn learn(&mut self, at: CorrectionIndex, off: Score, depth: i32, p: &Params) {
         let found = off.clamp(-Self::MOST, Self::MOST) * Self::UNIT;
+        // Never past what was found.
+        let slowness = p.corr_slowness.max(16);
         let move_toward = |entry: &mut i16| {
             *entry += ((found - i32::from(*entry)) * depth.min(16) / slowness) as i16;
         };
         move_toward(&mut self.structure[at.structure]);
         at.pieces.iter().for_each(|&at| move_toward(&mut self.pieces[at]));
-        if let Some(at) = at.moved {
-            move_toward(&mut self.moved[at]);
+        if let Some(played) = at.moved {
+            move_toward(&mut self.moved[played.0]);
         }
     }
 }
 
-/// The bonus for a move that caused a cutoff at `depth`: `mul · depth² + add · depth`, at most
-/// `max` (the search's parameters `hist_mul`, `hist_add` and `hist_max`).
+/// The bonus for a move that caused a cutoff at `depth`.
 #[inline(always)]
-pub fn bonus(depth: i32, mul: i32, add: i32, max: i32) -> i32 {
-    (mul * depth * depth + add * depth).min(max)
+pub fn bonus(depth: i32, p: &Params) -> i32 {
+    (p.hist_mul * depth * depth + p.hist_add * depth).min(p.hist_max)
 }
 
 #[cfg(test)]
 mod tests {
+    use jieqi_core::Position;
+
     use super::*;
+
+    #[test]
+    fn histories_fade_until_nothing_is_left() {
+        let [horse, soldier] =
+            [PieceType::Horse, PieceType::Soldier].map(|t| Piece::Revealed(Side::Red, t));
+        let [from, to] = ["e4", "e5"].map(|name| Point::parse(name).unwrap());
+        let (earlier, played) = (Played::new(horse, from), Played::new(soldier, to));
+        let (mv, attacked) = (Move::new(from, to), Bitboard::of(to));
+        let mut hist = Histories::new();
+        hist.update_quiet(Side::Red, mv, attacked, 500);
+        hist.update_capture(played, horse, 300);
+        hist.update_continuation(earlier, played, 1000);
+        hist.update_continuation(earlier, earlier, -7);
+        let held = |hist: &Histories| {
+            let quiet = hist.quiet(Side::Red, mv, attacked);
+            let continuations = [played, earlier].map(|next| hist.continuation(earlier, next));
+            (quiet, hist.capture(played, horse), continuations)
+        };
+        assert_eq!(held(&hist), (500, 300, [1000, -7]));
+        hist.fade(50);
+        assert_eq!(held(&hist), (250, 150, [500, -3]));
+        hist.fade(1);
+        assert_eq!(held(&hist), (2, 1, [5, 0]));
+        assert_eq!(hist.rows_used.iter().filter(|used| **used).count(), 1);
+        hist.fade(1);
+        assert_eq!(held(&hist), (0, 0, [0, 0]));
+        assert!(!hist.rows_used.contains(&true));
+        // A row that was given up is taken up again.
+        hist.update_continuation(earlier, played, 1000);
+        hist.fade(50);
+        assert_eq!(held(&hist), (0, 0, [500, 0]));
+    }
 
     #[test]
     fn corrections_are_shared_by_like_positions() {
         let index = |jps: &str, previous| {
-            let position: jieqi_core::Position = jps.parse().unwrap();
-            Corrections::index(position.board(), position.board().turn(), previous)
+            let position: Position = jps.parse().unwrap();
+            Corrections::index(position.board(), previous)
         };
         let known = index("4g4/9/9/9/4s4/4S4/9/9/4R4/3G5 r - - 0 1", None);
         let mut corrections = Corrections::new();
+        let p = Params { corr_slowness: 32, ..Params::default() };
         for _ in 0..200 {
-            corrections.learn(known, 100, 16, 32);
+            corrections.learn(known, 100, 16, &p);
         }
         let get = |at, structure, pieces| {
-            corrections.get(at, CorrectionWeights { structure, pieces, moved: 100 })
+            let weights = Params { corr_structure: structure, corr_pieces: pieces, ..p };
+            corrections.get(at, &weights)
         };
         // It comes to what the searches kept finding, by the structure and by each side's pieces.
         assert!((95..=100).contains(&get(known, 100, 0)), "{}", get(known, 100, 0));
@@ -334,13 +368,14 @@ mod tests {
         let theirs = index("4g4/9/9/9/4s4/4S4/9/9/4R4/3G5 b - - 0 1", None);
         assert_eq!((get(theirs, 100, 0), get(theirs, 0, 100)), (0, 0));
         // After a move, what is known of that move counts too.
+        let horse = Piece::Revealed(Side::Black, PieceType::Horse);
         let after = index(
             "4g4/9/9/9/4s4/4S4/9/9/4R4/3G5 r - - 0 1",
-            Some((3, Point::parse("e4").unwrap())),
+            Some(Played::new(horse, Point::parse("e4").unwrap())),
         );
         assert_eq!(get(after, 0, 0), 0);
-        corrections.learn(after, 100, 16, 16);
-        let weights = CorrectionWeights { structure: 0, pieces: 0, moved: 50 };
-        assert_eq!(corrections.get(after, weights), 50);
+        corrections.learn(after, 100, 16, &Params { corr_slowness: 1, ..p });
+        let weights = Params { corr_structure: 0, corr_pieces: 0, corr_moved: 50, ..p };
+        assert_eq!(corrections.get(after, &weights), 50);
     }
 }

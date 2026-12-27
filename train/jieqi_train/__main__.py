@@ -28,9 +28,12 @@ DEFAULT_ENGINE = "taida"
 DEFAULT_RUN = "taida"
 
 
-def open_run(name: str, engine: str | None = None) -> Run:
-    """The run `name`, of the engine its config.json names; a new run is of `engine`."""
+def open_run(name: str, engine: str | None = None, new: bool = False) -> Run:
+    """The run `name`, of the engine its config.json names. If there is none and `new` is set, a new
+    one of `engine`."""
     config = REPO / "runs" / name / "config.json"
+    if not config.exists() and not new:
+        raise SystemExit(f"there is no run {name}")
     saved = json.loads(config.read_text(encoding="utf-8")).get("engine") if config.exists() else None
     if saved and engine and saved != engine:
         raise SystemExit(f"run {name} trains {saved}, not {engine}")
@@ -65,7 +68,7 @@ def main(argv=None):
             stream.reconfigure(errors="replace")
 
     if args.command == "loop":
-        run = open_run(args.run, args.engine)
+        run = open_run(args.run, args.engine, new=True)
         if not args.no_build:
             run.build()
         run.run(hours=args.hours, generations=args.generations)
@@ -76,9 +79,8 @@ def main(argv=None):
     elif args.command == "selftest":
         return ENGINES[args.engine].selftest()
     elif args.command == "status":
-        state = dict(open_run(args.run).state)
-        state["matches"] = len(state.get("matches", []))
-        print(json.dumps(state, indent=1))
+        state = open_run(args.run).state
+        print(json.dumps({**state, "matches": len(state["matches"])}, indent=1))
     return 0
 
 

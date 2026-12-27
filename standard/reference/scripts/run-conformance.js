@@ -8,8 +8,8 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   Position, Game, RED, BLACK, legalMoves, decisionCode, generalInDanger, displayMove, parseMoveCode,
-  revealOdds, unknownCaptured, treeCount, seededLayout, SeedStream, commitment, arrangementIndex,
-  POOL_TYPES, validateRecord, redactRecord,
+  revealOdds, unknownCaptured, treeCount, seededLayout, SeedStream, commitment, layoutNumbers,
+  sideName, validateRecord, redactRecord,
 } from '../src/index.js';
 
 const DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'conformance');
@@ -39,9 +39,9 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     const g = new Game(pos);
     check('positions', `${p.name}: result`, (g.result ? `${g.result.outcome} ${g.result.reason}` : null) === p.result);
     for (const side of [RED, BLACK]) {
-      const want = p.pools[side === RED ? 'red' : 'black'];
+      const want = p.pools[sideName(side)];
       const odds = Object.fromEntries(revealOdds(pos, side).map((o) => [o.letter, `${o.count}/${o.total}`]));
-      check('positions', `${p.name}: ${side === RED ? 'red' : 'black'} pool`,
+      check('positions', `${p.name}: ${sideName(side)} pool`,
         same(odds, want.odds) && unknownCaptured(pos, side) === want.unknown_captured && pos.darkCount(side) === want.dark_pieces);
     }
   }
@@ -96,13 +96,15 @@ for (const t of load('tree-counts.json').vectors) {
   const v = load('shuffle.json');
   const s = new SeedStream(v.stream.seed);
   check('shuffle', 'stream words', same(v.stream.first_words.map(() => s.nextUint32()), v.stream.first_words));
-  const typesOf = (x) => [...x.toUpperCase()].map((ch) => POOL_TYPES['AEHRCS'.indexOf(ch)]);
   for (const l of v.seeded_layouts) {
     check('shuffle', `layout for seed ${JSON.stringify(l.seed)}`, seededLayout(Position.start(), l.seed) === l.layout);
-    check('shuffle', `layout numbers for seed ${JSON.stringify(l.seed)}`,
-      arrangementIndex(typesOf(l.layout.slice(0, 15))) === l.layout_numbers.black && arrangementIndex(typesOf(l.layout.slice(15))) === l.layout_numbers.red);
   }
-  for (const c of v.commitments) check('shuffle', `commitment with salt ${c.salt.slice(0, 4)}…`, commitment(c.board, c.layout, c.salt) === c.commitment);
+  for (const l of [...v.seeded_layouts, v.unshuffled]) {
+    check('shuffle', `layout numbers of ${l.layout}`, same(layoutNumbers(l.layout), l.layout_numbers));
+  }
+  for (const c of v.commitments) {
+    check('shuffle', `commitment with salt ${c.salt.slice(0, 4)}…`, commitment(c.board, c.layout, c.salt) === c.commitment);
+  }
 }
 
 // games.json
@@ -115,7 +117,7 @@ for (const g of load('games.json').games) {
     continue;
   }
   const result = game.result ? { outcome: game.result.outcome, reason: game.result.reason } : null;
-  const forbidden = [...game.forbidden()].map(([m, offence]) => [decisionCode(m), offence]).sort();
+  const forbidden = [...game.forbidden()].map(([m, offense]) => [decisionCode(m), offense]).sort();
   check('games', g.name, same(result, g.result) && game.position.toJPS() === g.final && same(forbidden, g.forbidden));
 }
 

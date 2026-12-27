@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use jieqi_board::PieceType;
+use jieqi_board::{PieceType, Side, mix64};
 
 /// A pool (未知子池): the identities of one side that its holder cannot yet account for
 /// (rule 7.4). It covers the side's dark pieces on the board and those of its captured dark
@@ -102,6 +102,39 @@ impl Pool {
     }
 }
 
+/// Both sides' pools in one number, for a search: every reveal takes an identity out of one of
+/// them, and the key of the next position is made of both. A processor that has just written one
+/// half of a number waits before it can read the whole.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Pools(u64);
+
+impl Pools {
+    /// Red's pool and Black's.
+    #[inline]
+    pub const fn new([red, black]: [Pool; 2]) -> Pools {
+        Pools(red.0 as u64 | (black.0 as u64) << 32)
+    }
+
+    /// The pool of `side`.
+    #[inline]
+    pub const fn of(self, side: Side) -> Pool {
+        Pool((self.0 >> (32 * side.index())) as u32)
+    }
+
+    /// Removes an identity from the pool of `side`, which has to have it.
+    #[inline]
+    pub const fn remove(&mut self, side: Side, identity: PieceType) {
+        debug_assert!(self.of(side).contains(identity));
+        self.0 = self.0.wrapping_sub(1 << (32 * side.index() as u32 + shift(identity)));
+    }
+
+    /// What the pools add to the key of a position ([`Position::key`](crate::Position::key)).
+    #[inline]
+    pub const fn key(self) -> u64 {
+        mix64(self.0)
+    }
+}
+
 impl FromIterator<PieceType> for Pool {
     fn from_iter<I: IntoIterator<Item = PieceType>>(identities: I) -> Pool {
         let mut pool = Pool::EMPTY;
@@ -169,6 +202,22 @@ mod tests {
             .collect();
         assert_eq!(refilled, Pool::FULL);
         assert_eq!(format!("{refilled:?}"), "Pool(A2E2H2R2C2S5)");
+    }
+
+    #[test]
+    fn two_pools_in_one_number_stay_apart() {
+        let mut apart = [Pool::FULL; 2];
+        let mut together = Pools::new(apart);
+        for side in Side::ALL {
+            for identity in PieceType::IDENTITIES {
+                let key = together.key();
+                apart[side.index()].remove(identity);
+                together.remove(side, identity);
+                assert_eq!(together, Pools::new(apart));
+                assert_eq!(Side::ALL.map(|side| together.of(side)), apart);
+                assert_ne!(together.key(), key);
+            }
+        }
     }
 
     #[test]

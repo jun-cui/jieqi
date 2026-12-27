@@ -78,12 +78,15 @@ static ROW_PLACE: [[u64; 2]; 10] = {
     place
 };
 
+/// Bit `r` of byte `r`, which is bit `9r`: row `r` of column `a`, for rows 0 to 7.
+const COLUMN: u64 = 0x8040_2010_0804_0201;
+/// Multiplying by this copies the lowest byte into every byte, and adds up all bytes in the top
+/// one.
+const EVERY_BYTE: u64 = 0x0101_0101_0101_0101;
+
 /// Spreads a 10-bit column pattern, row 0 lowest, onto column `a` as `[low, high]`, each to be
-/// shifted left by the column.
-///
-/// Multiplying by `0x0101…01` copies the pattern into every byte. The mask then keeps bit `r`
-/// of byte `r`, which is bit `9r`: row `r` of column `a`. No partial products overlap, so
-/// nothing carries.
+/// shifted left by the column. Copied into every byte, the pattern has bit `r` of byte `r` where
+/// row `r` is.
 ///
 /// `low` covers rows 0 to 7. Row 7 is on bit 63 and rightly falls off for any column but `a`.
 /// `high` holds rows 7 to 9 one bit above their place in the high half, so that after the
@@ -92,15 +95,10 @@ static ROW_PLACE: [[u64; 2]; 10] = {
 #[inline(always)]
 const fn spread_column(pattern: u64) -> [u64; 2] {
     [
-        ((pattern & 0xFF).wrapping_mul(0x0101_0101_0101_0101)) & 0x8040_2010_0804_0201,
-        ((pattern >> 7).wrapping_mul(0x01_0101)) & 0x04_0201,
+        (pattern & 0xFF).wrapping_mul(EVERY_BYTE) & COLUMN,
+        (pattern >> 7).wrapping_mul(EVERY_BYTE) & COLUMN,
     ]
 }
-
-/// After a column has been shifted down to bit 0, its inner eight points are 9 bits apart.
-const COLUMN_SPACING: u64 = 0x8040_2010_0804_0201;
-/// This multiplier packs them into the top byte without carries.
-const COLUMN_GATHER: u64 = 0x0101_0101_0101_0101;
 
 #[inline(always)]
 fn attacks<const PIECE: usize>(point: Point, occupied: Bitboard) -> Bitboard {
@@ -111,10 +109,11 @@ fn attacks<const PIECE: usize>(point: Point, occupied: Bitboard) -> Bitboard {
     let start = row * 9 + 1;
     let half = if start < 64 { low } else { high };
     let row_key = (half >> (start & 63)) as usize & 0x7F;
-    // The inner points of the column, brought down to bits 0, 9, …, 63 and gathered.
+    // The inner points of the column, brought down to bits 0, 9, …, 63. Each is another bit of
+    // its byte, so adding up the bytes gathers them without a carry.
     let start = column + 9;
     let inner = low >> start | high << (64 - start);
-    let column_key = ((inner & COLUMN_SPACING).wrapping_mul(COLUMN_GATHER) >> 56) as usize;
+    let column_key = ((inner & COLUMN).wrapping_mul(EVERY_BYTE) >> 56) as usize;
 
     let along_row = ROW_ATTACKS[column][row_key][PIECE] as u64;
     let along_column = COLUMN_ATTACKS[row][column_key][PIECE] as u64;

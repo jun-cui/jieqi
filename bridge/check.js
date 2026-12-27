@@ -2,7 +2,7 @@
 // Checks that a UCI Jieqi engine reads the dialect exactly as the bridge writes it.
 //
 //   node bridge/check.js --config engines/abjchess/engine.json [--games 20] [--moves 200]
-//                        [--seed check] [--rules jieqi] [--pad | --no-pad]
+//                        [--seed check] [--rules jieqi] [--pad-reveals | --no-pad-reveals]
 //   node bridge/check.js --program C:\engines\jqe.exe --set EvalFile=C:\engines\it014.jqn
 //
 // It plays random games on seeded layouts, with the standard's reference implementation as the
@@ -11,129 +11,145 @@
 // the side to move and both pools have to be exactly those of that view. Every tenth move it also
 // lets the engine search and checks that its move is legal. Exit status 0 only if all of it held.
 
-import { pathToFileURL } from 'node:url';
-import { Position, Game, legalMoves, decisionCode, seededLayout, viewCode, parseRuleset } from 'jieqi-standard';
-import { toFen, toToken, fenToJps, decisionOf, isPikafishFamily } from './dialect.js';
-import { readConfig, UciEngine } from './uci.js';
+import {
+  Position, Game, SeedStream, uniformInt, legalMoves, decisionCode, seededLayout, viewCode, sideName,
+} from 'jieqi-standard';
+import { FEN_VIEWS, decisionOf, fenToJps, positionCommand } from './dialect.js';
+import { readConfig, UciEngine } from './engine.js';
 
-const VIEWS = ['red', 'black', 'public'];
+const SEARCH_EVERY = 10;
+const SEARCH_NODES = 3000;
+const SEARCH_MS = 30000;
+/** How many of the failures are printed. */
+const SHOWN = 8;
 
-/** A small seeded generator, so that a check can be repeated. */
-function rng(text) {
-  let a = 2166136261;
-  for (const ch of text) a = Math.imul(a ^ ch.charCodeAt(0), 16777619) >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+const print = (text) => process.stdout.write(`${text}\n`);
+
+/** This program's own settings; everything else on the command line says how to run the engine. */
+function parseArgs(argv) {
+  const settings = { games: 20, moves: 200, seed: 'check', rules: 'jieqi' };
+  const end = argv.indexOf('--');
+  const forEngine = [];
+  for (let i = 0; i < argv.length; i++) {
+    const name = argv[i].slice(2);
+    if (!Object.hasOwn(settings, name) || (end >= 0 && i > end)) {
+      forEngine.push(argv[i]);
+      continue;
+    }
+    const value = argv[++i];
+    const isCount = typeof settings[name] === 'number';
+    if (value === undefined || (isCount && !/^[1-9]\d*$/.test(value))) {
+      throw new Error(`--${name} needs a ${isCount ? 'whole number' : 'value'}`);
+    }
+    settings[name] = isCount ? Number(value) : value;
+  }
+  return { settings, config: readConfig(forEngine) };
 }
 
-export async function check(argv, { out = (s) => process.stdout.write(s + '\n') } = {}) {
-  const own = { games: 20, moves: 200, seed: 'check', rules: 'jieqi', pad: null };
-  const rest = [];
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === '--games' || a === '--moves') own[a.slice(2)] = Number(argv[++i]);
-    else if (a === '--seed' || a === '--rules') own[a.slice(2)] = String(argv[++i]);
-    else if (a === '--pad') own.pad = true;
-    else if (a === '--no-pad') own.pad = false;
-    else rest.push(a);
-  }
-  const cfg = readConfig(rest);
-  const rules = parseRuleset(own.rules);
-  let collect = null;
-  let name = '';
-  const best = [];
-  const engine = new UciEngine(cfg, (line) => {
-    if (line.startsWith('id name ')) name = line.slice(8).trim();
-    if (line.startsWith('bestmove')) best.push(line);
-    collect?.push(line);
-  }, (code, err) => {
-    if (!quitting) out(`the engine ${err ? `could not start: ${err.message}` : `exited (${code})`}`);
-  });
-  let quitting = false;
-  engine.send('uci');
-  await engine.expect('uciok', 30000);
-  for (const [k, v] of Object.entries(cfg.set)) engine.send(`setoption name ${k} value ${v}`);
-  engine.send('isready');
-  await engine.expect('readyok', 60000);
-  const pad = own.pad ?? cfg.padReveals ?? isPikafishFamily(name);
-  out(`${cfg.name || name}: ${own.games} games of up to ${own.moves} moves, ${rules.id}, reveals ${pad ? 'padded' : 'not padded'}`);
-
-  /** What the engine holds after `position`, read from its `d`. */
-  async function held(game) {
-    const tokens = game.history.map((e) => toToken(e, { padReveals: pad }));
-    engine.send(`position fen ${toFen(game.start)}${tokens.length ? ` moves ${tokens.join(' ')}` : ''}`);
-    collect = [];
-    engine.send('d');
-    engine.send('isready');
-    await engine.expect('readyok', 10000);
-    const lines = collect;
-    collect = null;
-    const fen = lines.map((l) => /^fen:?\s+(.+)$/i.exec(l)?.[1]).find(Boolean);
-    const errors = lines.filter((l) => /error|invalid|illegal|unknown/i.test(l));
-    return { fen, errors };
+class Check {
+  constructor(engine, { seed, rules }) {
+    this.engine = engine;
+    this.seed = seed;
+    this.rules = rules;
+    this.random = new SeedStream(seed);
+    this.positions = 0;
+    this.searches = 0;
+    this.failures = [];
+    /** What the engine has written since it was last asked something. */
+    this.lines = [];
+    this.onBestmove = null;
+    engine.onLine = (line) => {
+      this.lines.push(line);
+      if (line.startsWith('bestmove')) this.onBestmove?.(line);
+    };
   }
 
-  const random = rng(own.seed);
-  let positions = 0;
-  let searches = 0;
-  const failures = [];
-  for (let g = 0; g < own.games; g++) {
-    const start = Position.start();
-    const arbiter = new Game(Position.start().setLayout(seededLayout(start, `${own.seed}-${g}`)), { rules: rules.id });
-    const views = Object.fromEntries(VIEWS.map((v) => [v, new Game(Position.start(), { rules: rules.id })]));
-    for (let n = 0; n < own.moves && !arbiter.result; n++) {
-      const moves = arbiter.legalDecisions();
-      const entry = arbiter.play(moves[Math.floor(random() * moves.length)]);
-      for (const view of VIEWS) {
-        const game = views[view];
-        game.play(viewCode(entry, view, rules));
-        const { fen, errors } = await held(game);
-        positions++;
-        let got = null;
-        try {
-          got = fen ? Position.parse(fenToJps(fen), { validate: false }).key() : null;
-        } catch (err) {
-          got = `unreadable (${err.message}): ${fen}`;
-        }
-        const want = game.position.key();
-        if (got !== want || errors.length) {
-          failures.push({ game: g, move: n + 1, view, code: game.history.at(-1).code, want, got, errors });
-        }
+  /** One random game: every view of every position, and now and then a search. */
+  async game(index, length) {
+    const { rules } = this;
+    const layout = seededLayout(Position.start(), `${this.seed}-${index}`);
+    const arbiter = new Game(Position.start().setLayout(layout), { rules });
+    const views = Object.fromEntries(FEN_VIEWS.map((view) => [view, new Game(Position.start(), { rules })]));
+    for (let move = 1; move <= length && !arbiter.result; move++) {
+      const moves = arbiter.legalMoves();
+      const entry = arbiter.play(decisionCode(moves[uniformInt(this.random, moves.length)]));
+      for (const [view, game] of Object.entries(views)) {
+        game.play(viewCode(entry, view, arbiter.rules));
+        await this.position(game, { game: index, move, view, code: game.history.at(-1).code });
       }
-      if ((n + 1) % 10 === 0 && !arbiter.result) {
-        // A short search from the view of the side to move: its move must be legal.
-        const view = arbiter.turn === 1 ? 'red' : 'black';
-        const game = views[view];
-        await held(game);
-        const before = best.length;
-        engine.send('go nodes 3000');
-        const deadline = Date.now() + 30000;
-        while (best.length === before && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
-        searches++;
-        const move = decisionOf(best.at(-1)?.split(/\s+/)[1]);
-        const legal = new Set(legalMoves(game.position).map(decisionCode));
-        if (best.length === before) failures.push({ game: g, move: n + 1, view, search: 'no bestmove within 30 s' });
-        else if (!legal.has(move)) failures.push({ game: g, move: n + 1, view, search: `played ${best.at(-1)}, which is not legal` });
+      if (move % SEARCH_EVERY === 0 && !arbiter.result) {
+        // From the view of the side to move.
+        const view = sideName(arbiter.turn);
+        await this.search(views[view], { game: index, move, view });
       }
     }
   }
-  quitting = true;
-  engine.send('quit');
-  await Promise.race([engine.done, new Promise((r) => setTimeout(r, 1500))]);
-  engine.kill();
-  out(`${positions} positions and ${searches} searches checked: ${failures.length ? `${failures.length} failed` : 'all as intended'}`);
-  for (const f of failures.slice(0, 8)) out(JSON.stringify(f));
-  return failures.length === 0;
+
+  /** The engine has to hold exactly the position of `game`. */
+  async position(game, where) {
+    this.positions++;
+    this.lines = [];
+    this.engine.send(positionCommand(game, this.engine));
+    this.engine.send('d');
+    await this.engine.ready();
+    const fen = this.lines.map((line) => /^fen:?\s+(.+)$/i.exec(line)?.[1]).find(Boolean);
+    const errors = this.lines.filter((line) => /error|invalid|illegal|unknown/i.test(line));
+    const want = game.position.key();
+    const got = keyOf(fen);
+    if (got !== want || errors.length) this.failures.push({ ...where, want, got, errors });
+  }
+
+  /** The move the engine finds in `game` has to be legal. */
+  async search(game, where) {
+    this.searches++;
+    this.engine.send(positionCommand(game, this.engine));
+    const answer = await new Promise((resolve) => {
+      const timer = setTimeout(resolve, SEARCH_MS, null);
+      this.onBestmove = (line) => {
+        clearTimeout(timer);
+        resolve(line);
+      };
+      this.engine.send(`go nodes ${SEARCH_NODES}`);
+    });
+    this.onBestmove = null;
+    const legal = legalMoves(game.position).map(decisionCode);
+    if (answer === null) this.failures.push({ ...where, search: `no bestmove within ${SEARCH_MS / 1000} s` });
+    else if (!legal.includes(decisionOf(answer.split(/\s+/)[1]))) this.failures.push({ ...where, search: `${answer}, which is not legal` });
+  }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  check(process.argv.slice(2)).then((ok) => process.exit(ok ? 0 : 1), (err) => {
-    process.stderr.write(`check: ${err.message}\n`);
-    process.exit(2);
-  });
+/** The part of a FEN that has to match: the board, the side to move and the pools. */
+function keyOf(fen) {
+  if (!fen) return null;
+  try {
+    return Position.parse(fenToJps(fen), { validate: false }).key();
+  } catch (err) {
+    return `unreadable (${err.message}): ${fen}`;
+  }
 }
+
+async function main() {
+  const { settings, config } = parseArgs(process.argv.slice(2));
+  const engine = new UciEngine(config, {
+    onLine: () => {},
+    onExit: (why) => {
+      process.stderr.write(`check: ${why}\n`);
+      process.exit(2);
+    },
+  });
+  for (const problem of await engine.start()) print(problem);
+  print(`${config.name ?? engine.name}: ${settings.games} games of up to ${settings.moves} moves, ${settings.rules}, `
+    + `reveals ${engine.padReveals ? 'padded' : 'not padded'}`);
+  const check = new Check(engine, settings);
+  for (let index = 0; index < settings.games; index++) await check.game(index, settings.moves);
+  await engine.quit();
+  const { positions, searches, failures } = check;
+  print(`${positions} positions and ${searches} searches checked: ${failures.length ? `${failures.length} failed` : 'all as intended'}`);
+  for (const failure of failures.slice(0, SHOWN)) print(JSON.stringify(failure));
+  process.exitCode = failures.length ? 1 : 0;
+}
+
+main().catch((err) => {
+  process.stderr.write(`check: ${err.message}\n`);
+  process.exit(2);
+});

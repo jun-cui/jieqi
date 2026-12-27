@@ -54,5 +54,7 @@ test('flags: the shared ones, and any --name=value', () => {
     port: 7710, open: false, lan: false, stay: false, values: { settings: 'C:\\tmp\\s.json', path: '/x?y=1' },
   });
   assert.equal(parseFlags(['--port', '7711'], { port: 7700 }).port, 7711);
-  assert.equal(parseFlags(['--lan'], { port: 7700 }).stay, true, '--lan keeps the server running');
+  assert.deepEqual(parseFlags(['--lan', '--settings', '--port'], { port: 7700 }), {
+    port: 7700, open: true, lan: true, stay: true, values: {},
+  }, '--lan keeps the server running, and a flag without its value is not there');
 });

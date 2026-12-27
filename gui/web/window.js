@@ -28,7 +28,7 @@ function current() {
 /**
  * Puts the window where `saved` ({ width, height, left, top }) says, or fits it to the screen if
  * nothing is saved, keeping it on the screen either way; then calls `save` with its size and place
- * whenever the user changes them.
+ * whenever the user changes them, and as the window closes.
  */
 export function placeWindow(saved, save) {
   if (!isAppWindow()) return;
@@ -53,9 +53,8 @@ export function placeWindow(saved, save) {
     last = JSON.stringify(now);
     save(now);
   }, LOOK_MS);
-  // As the window closes: where it was last, sent even as the page goes away.
   addEventListener('pagehide', () => {
     const now = current();
-    if (now) navigator.sendBeacon('/api/settings', new Blob([JSON.stringify({ window: now })], { type: 'application/json' }));
+    if (now) save(now);
   });
 }

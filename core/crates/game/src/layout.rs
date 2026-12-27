@@ -2,8 +2,9 @@
 
 use core::fmt;
 
-use jieqi_board::{Board, Piece, PieceType, Point, Side};
+use jieqi_board::{Board, Move, Piece, PieceType, Point, Side};
 
+use crate::move_code::{Disclosure, MoveCode};
 use crate::pool::Pool;
 use crate::position::Position;
 
@@ -70,6 +71,13 @@ impl Layout {
     #[inline]
     pub const fn identity(&self, point: Point) -> Option<PieceType> {
         self.0[point.index()]
+    }
+
+    /// What a move on `board` turns out to be: with everything it reveals and discloses.
+    #[inline]
+    pub fn outcome(&self, board: &Board, mv: Move) -> MoveCode {
+        let dark = |point| if board.is_dark(point) { self.identity(point) } else { None };
+        MoveCode { mv, reveal: dark(mv.from()), disclosure: dark(mv.to()).map(Disclosure::Told) }
     }
 
     /// Whether the layout fits `position`: it covers every dark piece, and the identities of
@@ -170,12 +178,16 @@ mod tests {
     }
 
     #[test]
-    fn letters_are_those_of_the_dark_pieces_left() {
+    fn moves_turn_out_as_the_layout_has_them() {
         let mut board = Board::start();
         let layout = Layout::unshuffled();
-        let mv = jieqi_board::Move::parse("h2e2").unwrap();
-        board.make_move(mv, layout.identity(mv.from()));
-        assert_eq!(layout.letters(&board), "rheaaehrccsssssSSSSSCRHEAAEHR");
+        for (text, outcome) in [("h2e2", "h2e2=C"), ("b9c7", "b9c7=H"), ("e2e6", "e2e6:S")] {
+            let code = layout.outcome(&board, Move::parse(text).unwrap());
+            assert_eq!(code.to_string(), outcome);
+            board.make_move(code.mv, code.reveal);
+        }
+        // Those of the dark pieces that are left.
+        assert_eq!(layout.letters(&board), "reaaehrccssssSSSSSCRHEAAEHR");
     }
 
     #[test]

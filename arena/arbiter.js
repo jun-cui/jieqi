@@ -1,566 +1,359 @@
-// The arena's arbiter: a JEP host that is also the arbiter (spec 1 rule 2.4,
-// spec 6, spec 7 section 4). For every game it draws and seals a layout, sends
-// each engine only its own view, applies the rules and the limits, and opens
-// and checks the shuffle when the game is over.
-//
-// A match is a folder: match.json (the settings and every result so far) and
-// games.jgrl (the arbiter's record of each game). A match that stopped can be
-// continued from its folder; nothing here depends on the page.
+// The arbiter of a game (rule 2.4): it draws a layout and seals it (spec 6), tells each engine only
+// what its own view shows (spec 7, section 4), applies the rules and the limits, and opens and
+// checks the shuffle when the game is over.
 
-import { EventEmitter } from 'node:events';
-import { randomBytes } from 'node:crypto';
-import { appendFileSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
 import {
-  Position, Game, RED, BLACK, START_JPS, sideName, seededLayout, randomLayout, makeSalt, commitment,
-  verifyCommitment, createRecord, redactRecord, validateRecord, verifyOpenedShuffle, viewCode, parseRuleset,
+  RED, BLACK, START_JPS, Game, Position, createRecord, redactRecord, sealShuffle, sideName, validateRecord, verifyOpenedShuffle,
+  viewCode, winFor,
 } from 'jieqi-standard';
 import { EngineProcess } from '../shared/server/engine-process.js';
-import { writeJSONFile } from '../shared/server/files.js';
-import { sprt, pairSummary, scoreSummary, isBusy } from './web/stats.js';
+import { cleanLine, cleanScore, redScore } from '../shared/web/score.js';
 
+const ARBITER = 'Jieqi Arena';
+/** How long an engine may take to start, to answer once it was told to stop, and to answer a draw offer. */
+const START_MS = 20000;
+const STOP_MS = 250;
+const DRAW_MS = 3000;
+/** How long it may take to quit, after a game and after one that was called off, before it is ended. */
+const QUIT_MS = 1500;
+const CALLED_OFF_MS = 500;
+/** How much of an engine's line the record keeps. */
+const LINE_MOVES = 16;
+
+const SIDES = [RED, BLACK];
+
+/** What an engine answers with is a decision (spec 4, section 2): from where to where, and nothing of the outcome. */
 const DECISION = /^[a-i][0-9][a-i][0-9]$/;
-const MOVE_CODE = /^[a-i][0-9][a-i][0-9](=[AEHRCS])?(:[AEHRCS?])?$/;
-const ADJUDICATOR = 'Jieqi Arena';
-const HOST = { name: 'Jieqi Arena' };
 
-const int = (v, d, lo, hi) => {
-  const x = Number(v);
-  return Number.isFinite(x) ? Math.min(hi, Math.max(lo, Math.round(x))) : d;
+/** The tag of the record that tells a limit of each kind, and what it says. */
+const LIMIT_TAGS = {
+  nodes: ['node_limit', ({ nodes }) => nodes],
+  depth: ['depth_limit', ({ depth }) => depth],
+  time: ['move_time_ms', ({ timeMs }) => timeMs],
+  clock: ['time_control', ({ baseMs, incMs }) => `${baseMs / 1000}+${incMs / 1000}`],
 };
 
-/** Settings with every value in range. */
-export function normalizeConfig(c = {}) {
-  const lim = (src = {}, base) => ({
-    kind: ['nodes', 'depth', 'time', 'clock'].includes(src.kind) ? src.kind : base.kind,
-    nodes: int(src.nodes, base.nodes, 1, 1e12),
-    depth: int(src.depth, base.depth, 1, 128),
-    timeMs: int(src.timeMs, base.timeMs, 1, 3600000),
-    baseMs: int(src.baseMs, base.baseMs, 100, 36000000),
-    incMs: int(src.incMs, base.incMs, 0, 3600000),
-  });
-  const shared = lim(c.limits, { kind: 'nodes', nodes: 10000, depth: 8, timeMs: 200, baseMs: 60000, incMs: 600 });
-  const engines = (c.engines ?? []).slice(0, 2).map((e, i) => ({
-    key: i === 0 ? 'A' : 'B',
-    id: String(e.id ?? ''),
-    name: String(e.name ?? e.id ?? (i === 0 ? 'A' : 'B')),
-    options: e.options && typeof e.options === 'object' ? e.options : {},
-    spec: e.spec,
-  }));
-  return {
-    engines,
-    games: int(c.games, 100, 1, 1000000),
-    concurrency: int(c.concurrency, 2, 1, 64),
-    openings: c.openings === 'random' ? 'random' : 'paired',
-    seed: String(c.seed ?? '').trim(),
-    rules: parseRuleset(String(c.rules || 'jieqi')).id,
-    // B's own limit is of the same kind as A's.
-    limits: { ...shared, B: c.limitsB ? { ...lim(c.limitsB, shared), kind: shared.kind } : null },
-    maxMoves: int(c.maxMoves, 400, 2, 100000),
-    sprt: c.sprt && Number.isFinite(Number(c.sprt.elo0)) && Number.isFinite(Number(c.sprt.elo1)) && Number(c.sprt.elo1) > Number(c.sprt.elo0)
-      ? { elo0: Number(c.sprt.elo0), elo1: Number(c.sprt.elo1), alpha: 0.05, beta: 0.05 }
-      : null,
-    graceMs: int(c.graceMs, 1000, 0, 600000),
-    idleTimeoutMs: int(c.idleTimeoutMs, 120000, 1000, 86400000),
-  };
+/** Why the side to move loses where the board does not say so: a reason (spec 5, section 7), and what happened. */
+class Loss extends Error {
+  constructor(reason, what = '') {
+    super(what);
+    this.reason = reason;
+  }
 }
 
-export class ArenaError extends Error {}
-
-/** A new match's name: when it was started, as 2026-12-05-09-30-00. */
-export const newMatchId = () => new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
-
-export class Match extends EventEmitter {
+/** One game of a match, from drawing its layout to its record. */
+export class ArbitratedGame {
   /**
-   * @param {object} config        see normalizeConfig; engines carry `spec` ({command, args, cwd, env})
+   * @param {object} config            the settings of the match (web/config.js)
+   * @param {number} index             which game of the match it is, from 0
    * @param {object} o
-   * @param {string} [o.dir]       the match's folder; nothing is written without one
-   * @param {string} [o.id]
-   * @param {Array}  [o.done]      results of games already played (when continuing)
-   * @param {string} [o.prefix]    the secret seed prefix of paired layouts (when continuing)
+   * @param {{A, B}} o.specs           how to start each engine: { command, args, cwd, env }
+   * @param {string} o.seedPrefix      what the seeds of paired layouts begin with
+   * @param {string[]} [o.transcript]  gets every message to and from the engines
+   * @param {() => void} [o.onChange]  told when there is more for spectators to see (`shown`)
    */
-  constructor(config, { dir = null, id = null, done = [], prefix = null, created = null, transcripts = false } = {}) {
-    super();
-    /** Every message to and from the engines, per game, when asked for (tests). */
-    this.transcripts = transcripts ? {} : null;
-    this.config = normalizeConfig(config);
-    if (this.config.engines.length !== 2) throw new ArenaError('a match needs two engines');
-    this.specs = Object.fromEntries(this.config.engines.map((e) => [e.key, e.spec]));
-    this.dir = dir;
-    this.id = id ?? newMatchId();
-    this.created = created ?? new Date().toISOString();
-    this.prefix = prefix ?? (this.config.seed || `arena-${randomBytes(8).toString('hex')}`);
-    this.results = done.slice().sort((a, b) => a.index - b.index);
-    const played = new Set(this.results.map((r) => r.index));
-    this.queue = [];
-    for (let i = 0; i < this.config.games; i++) if (!played.has(i)) this.queue.push(i);
-    this.running = new Map();
-    this.state = this.queue.length ? 'ready' : 'finished';
-    this.verdict = null;
-    this.error = null;
-    this.startedAt = null;
-    this.elapsedBefore = 0;
-    if (dir) mkdirSync(dir, { recursive: true });
-  }
-
-  /** Everything the page shows, the layouts of games in progress excepted. */
-  snapshot() {
-    const c = this.config;
-    return {
-      id: this.id,
-      created: this.created,
-      state: this.state,
-      verdict: this.verdict,
-      error: this.error,
-      config: { ...c, engines: c.engines.map(({ spec, ...e }) => e) },
-      results: this.results,
-      running: [...this.running.values()].map((g) => g.publicState()),
-      elapsedMs: this.elapsedBefore + (this.startedAt ? Date.now() - this.startedAt : 0),
-    };
-  }
-
-  async start() {
-    if (this.state !== 'ready' && this.state !== 'paused') return;
-    this.state = 'running';
-    this.startedAt = Date.now();
-    this._changed();
-    const slots = Math.min(this.config.concurrency, this.queue.length);
-    await Promise.all(Array.from({ length: slots }, () => this._worker()));
-    this.elapsedBefore += Date.now() - this.startedAt;
-    this.startedAt = null;
-    if (this.verdict) {
-      // The test has decided: games still in progress then do not count.
-      this.queue.length = 0;
-      this.state = 'finished';
-    } else if (this.state === 'stopping') this.state = 'stopped';
-    else if (this.state === 'pausing') this.state = 'paused';
-    else if (!this.queue.length) this.state = 'finished';
-    else this.state = this.error ? 'stopped' : 'paused';
-    this._save();
-    this._changed();
-  }
-
-  pause() {
-    if (this.state !== 'running') return;
-    this.state = 'pausing';
-    this._changed();
-  }
-
-  resume() {
-    if (this.state === 'pausing') {
-      this.state = 'running';
-      this._changed();
-    } else if (this.state === 'paused' || this.state === 'stopped') {
-      this.state = 'paused';
-      this.start();
-    }
-  }
-
-  /** Stop now: games in progress are abandoned and played again if the match is continued. */
-  stop() {
-    if (!['running', 'pausing', 'paused', 'ready'].includes(this.state)) return;
-    if (this.state === 'paused' || this.state === 'ready') {
-      this.state = 'stopped';
-      this._save();
-      this._changed();
-      return;
-    }
-    this.state = 'stopping';
-    this._changed();
-    for (const g of this.running.values()) g.abort();
-  }
-
-  kill() {
-    this.stop();
-    for (const g of this.running.values()) for (const p of g.procs) p.kill();
-  }
-
-  _changed() {
-    this.emit('state', this.snapshot());
-  }
-
-  async _worker() {
-    while (this.queue.length && this.state === 'running') {
-      const index = this.queue.shift();
-      const game = new GameRunner(this, index);
-      this.running.set(index, game);
-      let out;
-      try {
-        out = await game.run();
-      } catch (err) {
-        this.running.delete(index);
-        this.queue.unshift(index);
-        for (const p of game.procs) p.kill();
-        if (err instanceof ArenaError) {
-          // An engine that will not start or cannot play this match: stop it all.
-          this.error = err.message;
-          this.stop();
-          continue;
-        }
-        this.error = `game ${index + 1}: ${err.message}`;
-        this.stop();
-        continue;
-      }
-      this.running.delete(index);
-      if (out.aborted) {
-        this.queue.unshift(index);
-        continue;
-      }
-      this.results.push(out.result);
-      this.results.sort((a, b) => a.index - b.index);
-      if (this.dir && out.record) appendFileSync(join(this.dir, 'games.jgrl'), JSON.stringify(out.record) + '\n');
-      this._judge();
-      this._save();
-      this.emit('game-end', out.result);
-      this._changed();
-    }
-  }
-
-  /** The sequential test, if the match has one: stop once it has decided. */
-  _judge() {
-    const t = this.config.sprt;
-    if (!t || this.verdict) return;
-    const s = this.config.openings === 'paired' ? pairSummary(this.results) : scoreSummary(this.results.map((r) => r.scoreA));
-    const test = sprt(s, t);
-    if (test?.decision) {
-      this.verdict = test.decision;
-      this.queue.length = 0;
-      if (this.state === 'running' || this.state === 'pausing') {
-        this.state = 'stopping';
-        for (const g of this.running.values()) g.abort();
-      }
-    }
-  }
-
-  _save() {
-    if (!this.dir) return;
-    writeJSONFile(join(this.dir, 'match.json'), {
-      format: 'jieqi-arena-match',
-      version: 1,
-      id: this.id,
-      created: this.created,
-      // A match that was running when the server stopped can only be continued.
-      state: isBusy(this.state) ? 'stopped' : this.state,
-      verdict: this.verdict,
-      error: this.error,
-      prefix: this.prefix,
-      config: { ...this.config, engines: this.config.engines.map(({ spec, ...e }) => e) },
-      results: this.results,
-      elapsedMs: this.elapsedBefore + (this.startedAt ? Date.now() - this.startedAt : 0),
-    }, { indent: 0 });
-  }
-}
-
-const winFor = (side) => (side === RED ? 'red-win' : 'black-win');
-
-/** Keep only the parts of an engine's score that the JGR schema allows (spec 7, section 6). */
-function cleanScore(s) {
-  if (!s || typeof s.ev !== 'number' || !(s.ev >= 0 && s.ev <= 1)) return null;
-  const out = { ev: s.ev };
-  if (Array.isArray(s.wdl) && s.wdl.length === 3 && s.wdl.every((x) => typeof x === 'number' && x >= 0 && x <= 1)) out.wdl = s.wdl;
-  if (Number.isInteger(s.kill) && s.kill !== 0) out.kill = s.kill;
-  return out;
-}
-
-const cleanLine = (line) => (Array.isArray(line) ? line.filter((m) => typeof m === 'string' && MOVE_CODE.test(m)).slice(0, 16) : null);
-
-class GameRunner {
-  constructor(match, index) {
-    this.match = match;
-    this.config = match.config;
+  constructor(config, index, { specs, seedPrefix, transcript = null, onChange = () => {} }) {
+    const paired = config.openings === 'paired';
+    this.config = config;
     this.index = index;
-    this.aborted = false;
-    this.procs = [];
-    const paired = this.config.openings === 'paired';
     this.pair = paired ? Math.floor(index / 2) : index;
-    // Colors alternate, so with paired openings each layout is played once each way round.
-    this.redKey = index % 2 === 0 ? 'A' : 'B';
-    this.blackKey = this.redKey === 'A' ? 'B' : 'A';
-    this.names = Object.fromEntries(this.config.engines.map((e) => [e.key, e.name]));
+    this.transcript = transcript;
+    this.onChange = onChange;
+    this.calledOff = false;
+
+    // The colors change from game to game, so that each engine plays both sides of a paired layout.
+    const [red, black] = index % 2 === 0 ? config.engines : config.engines.toReversed();
+    const player = ({ key, name, options }) => ({
+      key, name, options, spec: specs[key], limit: (key === 'B' && config.limits.B) || config.limits, proc: null,
+    });
+    this.players = { [RED]: player(red), [BLACK]: player(black) };
+
+    const start = Position.start();
+    this.shuffle = sealShuffle(start, { seed: paired ? `${seedPrefix}-${String(this.pair + 1).padStart(5, '0')}` : undefined });
+    this.game = new Game(start.setLayout(this.shuffle.layout), { rules: config.rules });
+
+    /** When the search under way began, or null. */
+    this.since = null;
+    /** What each side has left on the game clock, and what both had after every move, from the start; null without a clock. */
+    const full = (side) => this.players[side].limit.baseMs;
+    this.clock = config.limits.kind === 'clock' ? { [RED]: full(RED), [BLACK]: full(BLACK) } : null;
+    this.clocks = this.clock && [[this.clock[RED], this.clock[BLACK]]];
+    /** The moves as spectators are told them, and for each Red's expected score by the engine that made it, or null. */
     this.moves = [];
-    this.clock = null;
-    this.clocks = null; // after each move, from the start: [red_ms, black_ms]
-    this.thinking = null; // when the search under way began
-    this.transcript = match.transcripts ? (match.transcripts[index] = []) : null;
+    this.evals = [];
+    this.annotations = [{ after: 0, visibility: 'public', comment: `Sealed shuffle ${this.shuffle.commitment}` }];
+    /** For each engine its moves, and the sums of the depths, nodes and times it told, for the averages the page shows. */
+    this.search = Object.fromEntries(['A', 'B'].map((key) => [key, { moves: 0, depth: 0, depthN: 0, nodes: 0, nodesN: 0, ms: 0 }]));
   }
 
-  abort() {
-    this.aborted = true;
-    for (const p of this.procs) if (!p.exited) p.send({ type: 'stop' });
-  }
-
-  /** What a spectator may see while the game goes on: no layout (rule 2.4). */
-  publicState() {
+  /** What spectators may see while the game goes on: no layout (rule 2.4). */
+  get shown() {
     return {
       index: this.index,
-      red: this.redKey,
-      black: this.blackKey,
-      commitment: this.shuffle?.commitment ?? null,
-      rules: this.config.rules,
-      moves: this.moves.map((m) => m.pub),
-      evals: this.moves.map((m) => m.ev),
+      red: this.players[RED].key,
+      black: this.players[BLACK].key,
+      moves: this.moves,
+      evals: this.evals,
       clocks: this.clocks,
-      thinkingMs: this.thinking === null ? 0 : Math.round(performance.now() - this.thinking),
+      thinkingMs: this.since === null ? 0 : Math.round(performance.now() - this.since),
     };
   }
 
-  drawShuffle(start) {
-    let seed;
-    let layout;
-    if (this.config.openings === 'random') layout = randomLayout(start);
-    else {
-      seed = `${this.match.prefix}-${String(this.pair + 1).padStart(5, '0')}`;
-      layout = seededLayout(start, seed);
+  /**
+   * Plays the game. Resolves with its { result, record }, or with null if it was called off. An
+   * engine that does not start or cannot play this game has not lost it: that is an error.
+   */
+  async play() {
+    const began = new Date();
+    try {
+      await Promise.all(SIDES.map((side) => this._start(side)));
+      this.onChange();
+      while (!this.game.result && !this.calledOff) await this._move();
+      if (!this.game.result) return null;
+      const { outcome, reason } = this.game.result;
+      this._tell(() => ({ type: 'result', outcome, reason }));
+      return this._report(began, Date.now() - began);
+    } catch (err) {
+      if (this.calledOff) return null; // an engine that was ended while it started
+      throw err;
+    } finally {
+      await this._quit(this.calledOff ? CALLED_OFF_MS : QUIT_MS);
     }
-    const salt = makeSalt();
-    return { layout, salt, commitment: commitment(start.boardField(), layout, salt), ...(seed ? { seed } : {}) };
   }
 
-  async engine(key, side) {
-    const cfg = this.config.engines.find((e) => e.key === key);
-    const proc = new EngineProcess(this.match.specs[key], { label: sideName(side), transcript: this.transcript });
-    this.procs.push(proc);
-    proc.send({ type: 'hello', protocol: 'jep', host: HOST });
-    let hello;
-    try {
-      hello = await proc.expect((m) => m.type === 'hello', 20000);
-    } catch (err) {
-      throw new ArenaError(`${cfg.name} did not start: ${err.message}${proc.stderr ? ` (${proc.stderr.trim().split('\n').pop()})` : ''}`);
-    }
-    if (hello.protocol !== 'jep') throw new ArenaError(`${cfg.name} speaks "${hello.protocol}", not jep`);
-    if (!hello.rules?.includes(this.config.rules)) throw new ArenaError(`${cfg.name} does not play ${this.config.rules}`);
-    if (!hello.views?.includes(sideName(side))) throw new ArenaError(`${cfg.name} cannot play from the ${sideName(side)} view`);
-    const known = new Set((hello.options ?? []).map((o) => o.name));
-    for (const [name, value] of Object.entries(cfg.options ?? {})) {
-      if (known.has(name) && value !== '' && value !== null && value !== undefined) proc.send({ type: 'option', name, value });
+  /** Ends the game without a result. */
+  callOff() {
+    this.calledOff = true;
+    this._quit(CALLED_OFF_MS);
+  }
+
+  /** Ends the engines at once. */
+  kill() {
+    this.calledOff = true;
+    for (const { proc } of Object.values(this.players)) proc?.kill();
+  }
+
+  _quit(graceMs) {
+    return Promise.all(Object.values(this.players).map(({ proc }) => proc?.quit(graceMs)));
+  }
+
+  /** Sends each engine what is meant for its view, Red always first: the order of messages must tell nothing (rule 7.5). */
+  _tell(messageFor) {
+    for (const side of SIDES) this.players[side].proc.send(messageFor(sideName(side)));
+  }
+
+  /** Starts the engine of `side`, sets its options, and shows it the starting position. */
+  async _start(side) {
+    const { rules } = this.config;
+    const view = sideName(side);
+    const player = this.players[side];
+    const { name, options, spec } = player;
+    const proc = new EngineProcess(spec, { label: name, transcript: this.transcript });
+    player.proc = proc;
+    const hello = await proc.hello({ name: ARBITER }, START_MS);
+    if (!hello.rules?.includes(rules)) throw new Error(`${name} does not play ${rules}`);
+    if (!hello.views?.includes(view)) throw new Error(`${name} cannot play from the ${view} view`);
+
+    for (const { name: option } of hello.options ?? []) {
+      const value = options[option];
+      if (value !== undefined && value !== null && value !== '') proc.send({ type: 'option', name: option, value });
     }
     proc.send({ type: 'ping', id: 'options' });
-    await proc.expect((m) => m.type === 'pong' && m.id === 'options', 20000);
-    const bad = proc.drain((m) => m.type === 'error');
-    if (bad.length) throw new ArenaError(`${cfg.name} refused an option: ${bad.map((b) => b.message).join('; ')}`);
-    return proc;
+    await proc.expect((m) => m.type === 'pong' && m.id === 'options', START_MS);
+    const refusals = proc.drain((m) => m.type === 'error');
+    if (refusals.length) throw new Error(`${name} refused an option: ${refusals.map((m) => m.message).join('; ')}`);
+    proc.send({ type: 'newgame', rules, side: view });
+    proc.send({ type: 'position', view, start: START_JPS, moves: [] });
   }
 
-  async run() {
-    const c = this.config;
-    const start = Position.parse(START_JPS);
-    this.shuffle = this.drawShuffle(start);
-    const game = new Game(Position.parse(START_JPS).setLayout(this.shuffle.layout), { rules: c.rules });
-    this.game = game;
-    const began = Date.now();
-    const keyOf = { [RED]: this.redKey, [BLACK]: this.blackKey };
-    const engines = { [RED]: await this.engine(this.redKey, RED), [BLACK]: await this.engine(this.blackKey, BLACK) };
-    for (const side of [RED, BLACK]) {
-      engines[side].send({ type: 'newgame', rules: c.rules, side: sideName(side) });
-      engines[side].send({ type: 'position', view: sideName(side), start: START_JPS, moves: [] });
-    }
-    this.match.emit('game-start', this.publicState());
+  // ---------------------------------------------------------------- The moves
 
-    const lim = { A: c.limits, B: c.limits.B ?? c.limits };
-    const kind = c.limits.kind;
-    const mine = { [RED]: lim[this.redKey], [BLACK]: lim[this.blackKey] };
-    this.clock = kind === 'clock' ? { [RED]: mine[RED].baseMs, [BLACK]: mine[BLACK].baseMs } : null;
-    this.clocks = this.clock ? [[this.clock[RED], this.clock[BLACK]]] : null;
-    const annotations = [{ after: 0, visibility: 'public', comment: `Sealed shuffle ${this.shuffle.commitment}` }];
-    const errors = [];
-    const end = (outcome, reason, extra = {}) => {
-      if (!game.result) game.end(outcome, reason, extra);
+  /** The engine on the move makes its move, or the game ends. */
+  async _move() {
+    const { game, config } = this;
+    if (game.history.length >= config.maxMoves) {
+      this._end('draw', 'adjudication', `move cap of ${config.maxMoves} reached`);
+      return;
+    }
+    const side = game.turn;
+    try {
+      const { reply, ms } = await this._ask(side);
+      const entry = this._play(side, reply);
+      // Each engine hears every move in its own view, its own moves too.
+      this._tell((view) => ({ type: 'play', move: viewCode(entry, view, game.rules) }));
+      this._note(side, entry, reply, ms);
+      if (!game.result && reply.offer_draw === true) await this._offerDraw(side);
+    } catch (err) {
+      if (this.calledOff) return;
+      if (!(err instanceof Loss)) throw err;
+      this._end(winFor(-side), err.reason, err.message);
+    }
+  }
+
+  /**
+   * The limit of the side to move: the part of `go` that states it, how many ms its engine may take
+   * before it is told to stop, and whether that is the time it has, so that a late answer loses.
+   */
+  _limit(side) {
+    const { clock, config, players } = this;
+    const { kind, nodes, depth, timeMs } = players[side].limit;
+    if (kind === 'nodes') return { go: { limits: { nodes } }, limitMs: config.idleTimeoutMs, timed: false };
+    if (kind === 'depth') return { go: { limits: { depth } }, limitMs: config.idleTimeoutMs, timed: false };
+    if (kind === 'time') return { go: { limits: { time_ms: timeMs } }, limitMs: timeMs, timed: true };
+    const left = {
+      red_ms: clock[RED],
+      black_ms: clock[BLACK],
+      red_inc_ms: players[RED].limit.incMs,
+      black_inc_ms: players[BLACK].limit.incMs,
     };
+    return { go: { clock: left }, limitMs: clock[side], timed: true };
+  }
 
-    while (!game.result && !this.aborted) {
-      if (game.history.length >= c.maxMoves) {
-        end('draw', 'adjudication', { by: ADJUDICATOR, note: `move cap of ${c.maxMoves} reached` });
-        break;
-      }
-      const side = game.turn;
-      const e = engines[side];
-      const name = this.names[keyOf[side]];
-      if (e.exited) {
-        end(winFor(-side), 'forfeit', { by: ADJUDICATOR, note: `${name} is not running (exit ${e.exitCode})` });
-        break;
-      }
-      const ply = game.history.length + 1;
-      const id = `g${this.index + 1}.${ply}`;
-      const go = { type: 'go', id };
-      const my = mine[side];
-      let softMs = c.idleTimeoutMs;
-      if (kind === 'nodes') go.limits = { nodes: my.nodes };
-      else if (kind === 'depth') go.limits = { depth: my.depth };
-      else if (kind === 'time') {
-        go.limits = { time_ms: my.timeMs };
-        softMs = my.timeMs;
-      } else {
-        go.clock = {
-          red_ms: this.clock[RED], black_ms: this.clock[BLACK],
-          red_inc_ms: mine[RED].incMs, black_inc_ms: mine[BLACK].incMs,
-        };
-        softMs = this.clock[side];
-      }
-      e.drain(() => true);
-      const t0 = performance.now();
-      this.thinking = t0;
-      e.send(go);
-      let reply;
-      try {
-        reply = await answer(e, id, softMs, c.graceMs);
-      } catch (err) {
-        if (this.aborted) break;
-        const timed = kind === 'time' || kind === 'clock';
-        end(winFor(-side), err.timeout && timed ? 'time' : 'forfeit', { by: ADJUDICATOR, note: `${name}: ${err.timeout ? 'no move in time' : err.message}` });
-        break;
-      }
-      const spent = Math.round(performance.now() - t0);
-      this.thinking = null;
-      if (this.aborted) break;
-      const infos = e.drain((m) => m.type === 'info' && m.id === id);
-      for (const er of e.drain((m) => m.type === 'error')) errors.push(`${name}: ${er.code} ${er.message}`);
-      if (this.clock) {
-        this.clock[side] -= spent;
-        if (this.clock[side] < 0) {
-          end(winFor(-side), 'time', { note: `${name} ran out of time` });
-          break;
-        }
-        this.clock[side] += my.incMs;
-      } else if (kind === 'time' && reply.late) {
-        end(winFor(-side), 'time', { note: `${name} answered after ${spent} ms (limit ${my.timeMs} ms)` });
-        break;
-      }
-      if (reply.type === 'resign') {
-        end(winFor(-side), 'resignation');
-        break;
-      }
-      if (typeof reply.move !== 'string' || !DECISION.test(reply.move)) {
-        end(winFor(-side), 'forfeit', { by: ADJUDICATOR, note: `${name} sent "${reply.move}", which is not a move` });
-        break;
-      }
-      let entry;
-      try {
-        entry = game.play(reply.move);
-      } catch (err) {
-        end(winFor(-side), 'forfeit', { by: ADJUDICATOR, note: `${name} played ${reply.move}: ${err.message}` });
-        break;
-      }
-      // Each engine hears every move in its own view, its own moves included; Red always first (rule 7.5).
-      engines[RED].send({ type: 'play', move: viewCode(entry, 'red', game.rules) });
-      engines[BLACK].send({ type: 'play', move: viewCode(entry, 'black', game.rules) });
-
-      const scored = [...infos].reverse().find((i) => cleanScore(i.score));
-      const score = cleanScore(reply.score) ?? cleanScore(scored?.score);
-      const last = (k) => [...infos].reverse().find((i) => Number.isFinite(i[k]))?.[k] ?? null;
-      const line = cleanLine([...infos].reverse().find((i) => cleanLine(i.line)?.length)?.line);
-      const move = {
-        ply,
-        side: sideName(side),
-        engine: keyOf[side],
-        pub: viewCode(entry, 'public', game.rules),
-        ev: score ? Math.round((side === RED ? score.ev : 1 - score.ev) * 10000) / 10000 : null,
-        kill: score?.kill ?? null,
-        depth: last('depth'),
-        nodes: last('nodes'),
-        timeMs: spent,
-      };
-      this.moves.push(move);
-      const note = { after: game.history.length, visibility: sideName(side), time_ms: spent };
-      if (score) note.score = score;
-      if (Number.isInteger(move.depth)) note.depth = move.depth;
-      if (line?.length) note.line = line;
-      if (this.clock) {
-        note.clock = { red_ms: this.clock[RED], black_ms: this.clock[BLACK] };
-        this.clocks.push([this.clock[RED], this.clock[BLACK]]);
-      }
-      annotations.push(note);
-      this.match.emit('move', { index: this.index, move });
-
-      if (!game.result && reply.offer_draw === true) {
-        const other = engines[-side];
-        other.send({ type: 'offer', kind: 'draw' });
-        const said = await other.expect((m) => m.type === 'reply' && m.kind === 'draw', 3000).catch(() => null);
-        if (said?.accept === true) end('draw', 'agreement', { note: `${name} offered a draw, ${this.names[keyOf[-side]]} accepted` });
-      }
+  /**
+   * Asks the engine of `side` for its move. Resolves with its `reply`, a move or a resignation, and
+   * the `ms` it took. With its limit and the grace over it is told to stop, and has a moment more.
+   */
+  async _ask(side) {
+    const { clock, config: { graceMs } } = this;
+    const { name, proc, limit } = this.players[side];
+    const { go, limitMs, timed } = this._limit(side);
+    const id = `g${this.index + 1}.${this.game.history.length + 1}`;
+    const isReply = (m) => (m.type === 'move' || m.type === 'resign') && m.id === id;
+    proc.drain((m) => m.type !== 'error'); // what it still said after its last move
+    let late = false;
+    let reply;
+    this.since = performance.now();
+    proc.send({ type: 'go', id, ...go });
+    try {
+      reply = await proc.expect(isReply, limitMs + graceMs).catch((err) => {
+        if (!err.timeout) throw err;
+        late = true;
+        proc.send({ type: 'stop' });
+        return proc.expect(isReply, Math.max(graceMs, STOP_MS));
+      });
+    } catch (err) {
+      if (!err.timeout) throw new Loss('forfeit', err.message);
+      throw new Loss(timed ? 'time' : 'forfeit', `${name} did not answer`);
     }
+    const ms = Math.round(performance.now() - this.since);
+    this.since = null;
+    if (clock) {
+      clock[side] -= ms;
+      if (clock[side] < 0) throw new Loss('time', `${name} ran out of time`);
+      clock[side] += limit.incMs;
+    } else if (timed && late) throw new Loss('time', `${name} answered after ${ms} ms (limit ${limitMs} ms)`);
+    return { reply, ms };
+  }
 
-    if (this.aborted && !game.result) {
-      await Promise.all(this.procs.map((p) => p.quit(500)));
-      return { aborted: true };
+  /** Plays what the engine of `side` answered, and gives the move's entry in the game. */
+  _play(side, { type, move }) {
+    const { name } = this.players[side];
+    if (type === 'resign') throw new Loss('resignation');
+    if (!DECISION.test(move)) throw new Loss('forfeit', `${name} sent "${move}", which is not a move`);
+    try {
+      return this.game.play(move);
+    } catch (err) {
+      throw new Loss('forfeit', `${name} played ${move}: ${err.message}`);
     }
-    for (const side of [RED, BLACK]) engines[side].send({ type: 'result', outcome: game.result.outcome, reason: game.result.reason });
-    await Promise.all(this.procs.map((p) => p.quit(1500)));
+  }
 
-    const kindTag = { nodes: ['node_limit', 'nodes'], depth: ['depth_limit', 'depth'], time: ['move_time_ms', 'timeMs'] }[kind];
-    const tags = {
-      event: 'Arena match',
-      site: 'local',
-      date: new Date(began).toISOString().slice(0, 10),
-      round: String(this.index + 1),
-      red: this.names[this.redKey],
-      black: this.names[this.blackKey],
-      time_control: kind === 'clock' ? `${mine[RED].baseMs / 1000}+${mine[RED].incMs / 1000}` : 'none',
-    };
-    if (kindTag) {
-      const r = mine[RED][kindTag[1]];
-      const b = mine[BLACK][kindTag[1]];
-      tags[kindTag[0]] = r === b ? String(r) : `red ${r}, black ${b}`;
+  /** Keeps the move that was just played, for spectators, and what its engine said of it, for the record. */
+  _note(side, entry, reply, ms) {
+    const { clock, game } = this;
+    const { key, proc } = this.players[side];
+    const infos = proc.drain((m) => m.type === 'info' && m.id === reply.id);
+    const last = (field) => infos.findLast((info) => Number.isFinite(info[field]))?.[field];
+    const [depth, nodes] = [last('depth'), last('nodes')];
+    const score = cleanScore(reply.score) ?? cleanScore(infos.findLast((info) => cleanScore(info.score))?.score);
+    const line = cleanLine(infos.findLast((info) => cleanLine(info.line).length)?.line).slice(0, LINE_MOVES);
+
+    this.moves.push(viewCode(entry, 'public', game.rules));
+    this.evals.push(score && Number(redScore(score, side).ev.toFixed(4)));
+    this.clocks?.push([clock[RED], clock[BLACK]]);
+    this.annotations.push({
+      after: game.history.length,
+      visibility: sideName(side),
+      time_ms: ms,
+      ...(score && { score }),
+      ...(Number.isInteger(depth) && { depth }),
+      ...(line.length && { line }),
+      ...(clock && { clock: { red_ms: clock[RED], black_ms: clock[BLACK] } }),
+    });
+
+    const sums = this.search[key];
+    sums.moves++;
+    sums.ms += ms;
+    for (const [field, value] of Object.entries({ depth, nodes })) {
+      if (value === undefined) continue;
+      sums[field] += value;
+      sums[`${field}N`]++;
     }
-    const record = createRecord(game, { view: 'arbiter', tags, shuffle: this.shuffle, annotations });
-    // Open the shuffle and check the game, as anyone holding the records could (spec 6, section 5).
+    this.onChange();
+  }
+
+  /** Passes on the draw offer that came with a move of `side`. */
+  async _offerDraw(side) {
+    const { [side]: offering, [-side]: other } = this.players;
+    other.proc.send({ type: 'offer', kind: 'draw' });
+    const answer = await other.proc.expect((m) => m.type === 'reply' && m.kind === 'draw', DRAW_MS).catch(() => null);
+    if (answer?.accept === true) this._end('draw', 'agreement', `${offering.name} offered a draw, ${other.name} accepted`);
+  }
+
+  // ---------------------------------------------------------------- The end
+
+  /** Ends the game by what the board does not show. The record says who decided where the arbiter did (spec 5, section 7). */
+  _end(outcome, reason, note) {
+    const decided = reason === 'forfeit' || reason === 'adjudication';
+    this.game.end(outcome, reason, { ...(decided && { by: ARBITER }), ...(note && { note }) });
+  }
+
+  /** The result and the record of the game, with its shuffle opened and checked. */
+  _report(began, ms) {
+    const { game, players, shuffle } = this;
+    const { outcome, reason, note = null } = game.result;
+    const record = createRecord(game, { view: 'arbiter', tags: this._tags(began), shuffle, annotations: this.annotations });
+    // What anyone can check who holds a record of the game, once the shuffle is opened (spec 6, section 5).
     const check = validateRecord(record);
-    if (!check.ok) errors.push(...check.errors.map((x) => `record: ${x}`));
-    const opened = verifyOpenedShuffle(redactRecord(record, 'public'), this.shuffle.layout, this.shuffle.salt);
-    if (!opened.ok) errors.push(...opened.problems.map((x) => `shuffle: ${x}`));
-    const verified = check.ok && opened.ok && verifyCommitment(this.shuffle.commitment, start.boardField(), this.shuffle.layout, this.shuffle.salt);
-
-    const r = game.result;
-    const winner = r.outcome === 'draw' ? null : r.outcome === 'red-win' ? this.redKey : this.blackKey;
+    const opened = verifyOpenedShuffle(redactRecord(record, 'public'), shuffle.layout, shuffle.salt);
+    const said = SIDES.flatMap((side) => {
+      const { name, proc } = players[side];
+      return proc.drain((m) => m.type === 'error').map((m) => `${name}: ${m.code} ${m.message}`);
+    });
+    const winner = outcome === 'draw' ? null : players[outcome === 'red-win' ? RED : BLACK].key;
     return {
       record,
       result: {
         index: this.index,
         pair: this.pair,
-        red: this.redKey,
-        black: this.blackKey,
-        outcome: r.outcome,
-        reason: r.reason,
-        note: r.note ?? null,
+        red: players[RED].key,
+        black: players[BLACK].key,
+        outcome,
+        reason,
+        note,
         winner,
-        scoreA: winner === null ? 0.5 : winner === 'A' ? 1 : 0,
+        scoreA: winner === null ? 0.5 : Number(winner === 'A'),
         plies: game.history.length,
-        ms: Date.now() - began,
-        verified,
-        errors,
-        search: searchTotals(this.moves),
+        ms,
+        verified: check.ok && opened.ok,
+        errors: [...said, ...check.errors.map((e) => `record: ${e}`), ...opened.problems.map((e) => `shuffle: ${e}`)],
+        search: this.search,
       },
     };
   }
-}
 
-/** Per engine: moves, and the sums of depth, nodes and time, for the averages the page shows. */
-function searchTotals(moves) {
-  const out = {};
-  for (const m of moves) {
-    const t = (out[m.engine] ??= { moves: 0, depth: 0, depthN: 0, nodes: 0, nodesN: 0, ms: 0 });
-    t.moves++;
-    t.ms += m.timeMs;
-    if (Number.isFinite(m.depth)) {
-      t.depth += m.depth;
-      t.depthN++;
-    }
-    if (Number.isFinite(m.nodes)) {
-      t.nodes += m.nodes;
-      t.nodesN++;
-    }
-  }
-  return out;
-}
-
-/** The move or resignation for search `id`. After the soft limit and the grace, stop it and wait a little more. */
-async function answer(e, id, softMs, graceMs) {
-  const is = (m) => (m.type === 'move' || m.type === 'resign') && m.id === id;
-  try {
-    return await e.expect(is, softMs + graceMs);
-  } catch (err) {
-    if (!err.timeout) throw err;
-    e.send({ type: 'stop' });
-    const m = await e.expect(is, Math.max(graceMs, 250));
-    return { ...m, late: true };
+  _tags(began) {
+    const { kind } = this.config.limits;
+    const [tag, write] = LIMIT_TAGS[kind];
+    const [red, black] = SIDES.map((side) => String(write(this.players[side].limit)));
+    return {
+      event: 'Arena match',
+      site: 'local',
+      date: began.toISOString().slice(0, 10),
+      round: String(this.index + 1),
+      red: this.players[RED].name,
+      black: this.players[BLACK].name,
+      ...(kind !== 'clock' && { time_control: 'none' }),
+      ...(red === black ? { [tag]: red } : { [`red_${tag}`]: red, [`black_${tag}`]: black }),
+    };
   }
 }

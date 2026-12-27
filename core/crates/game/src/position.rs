@@ -6,7 +6,7 @@ use core::hash::{Hash, Hasher};
 use jieqi_board::{Board, BoardError, Move, PieceType, Side, Undo};
 
 use crate::move_code::{Disclosure, MoveCode};
-use crate::pool::Pool;
+use crate::pool::{Pool, Pools};
 
 /// The number of moves without a capture after which the game is drawn, the natural move
 /// limit (自然限着, rule 8.3).
@@ -137,11 +137,7 @@ impl Position {
     /// to move and the pools.
     #[inline]
     pub const fn key(&self) -> u64 {
-        // The finalizer of SplitMix64 spreads the pools over the key.
-        let mut z = (self.pools[0].bits() as u64) | (self.pools[1].bits() as u64) << 32;
-        z = (z ^ z >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ z >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
-        self.board.key() ^ z ^ z >> 31
+        self.board.key() ^ Pools::new(self.pools).key()
     }
 
     /// Checks a move code against the position (spec 4, section 2.3): the move is legal, the

@@ -42,7 +42,7 @@ pub use jps::{Jps, JpsError};
 pub use layout::{Layout, LayoutError};
 pub use move_code::{Disclosure, MoveCode, MoveCodeError};
 pub use notation::{Language, line_number, piece_name, traditional_notation};
-pub use pool::{Odds, Pool};
+pub use pool::{Odds, Pool, Pools};
 pub use position::{MAX_ROUND, MOVE_LIMIT, MoveError, Position, PositionError, PositionUndo};
 pub use repetition::{
     MoveKind, Verdict, cannot_change, forbidden, forbidden_moves, is_chase, repetition,

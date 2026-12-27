@@ -2,7 +2,7 @@
 //! that is deliberately naive.
 #![allow(dead_code)]
 
-use jieqi_core::{Board, Layout, Move, Piece, PieceType, Point, Pool, Side};
+use jieqi_core::{Board, Layout, Move, Piece, PieceType, Point, Pool, Side, splitmix64};
 
 /// Reproducible random numbers (SplitMix64).
 pub struct Random(pub u64);
@@ -10,11 +10,7 @@ pub struct Random(pub u64);
 impl Random {
     /// A number less than `n`.
     pub fn below(&mut self, n: usize) -> usize {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ z >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ z >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
-        ((z ^ z >> 31) % n as u64) as usize
+        (splitmix64(&mut self.0) % n as u64) as usize
     }
 
     /// One of `items`.

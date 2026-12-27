@@ -7,8 +7,8 @@
 // evaluation never reaches +-1, so a value of exactly +-1 is a proven result.
 
 import {
-  RED, DARK, SOLDIER, POOL_TYPES, sideIndex, onOwnSide,
-  legalMoves, generalInDanger, outcomesOf, formatMoveCode, decisionCode, TYPE_LETTERS,
+  RED, BLACK, DARK, SOLDIER, POINTS, POOL_TYPES, TYPE_LETTERS, colOf, rowOf, onOwnSide,
+  legalMoves, moveFrom, moveTo, generalInDanger, outcomesOf, formatMoveCode, decisionCode,
 } from '../src/index.js';
 
 const VALUE = [0, 0, 230, 230, 420, 900, 450, 100, 0];
@@ -28,7 +28,7 @@ const ZOBRIST = (() => {
     return s & 0x3ffffff;
   };
   const table = [];
-  for (let p = 0; p < 90; p++) {
+  for (let p = 0; p < POINTS; p++) {
     const row = [];
     for (let v = 0; v < 17; v++) row.push([next(), next()]);
     table.push(row);
@@ -40,7 +40,7 @@ export function hashOf(pos) {
   let a = 0;
   let b = 0;
   const board = pos.board;
-  for (let p = 0; p < 90; p++) {
+  for (let p = 0; p < POINTS; p++) {
     const v = board[p];
     if (v !== 0) {
       const z = ZOBRIST.table[p][v + 8];
@@ -55,8 +55,9 @@ export function hashOf(pos) {
   return a * 0x4000000 + b;
 }
 
+/** The average value of the identities in a side's pool: what one of its dark pieces is worth. */
 function poolMean(pos, side) {
-  const pool = pos.pools[sideIndex(side)];
+  const pool = pos.pool(side);
   let n = 0;
   let sum = 0;
   for (const t of POOL_TYPES) {
@@ -76,25 +77,21 @@ function pieceValue(pos, p, darkValues) {
 
 // Pressure: revealed attackers are worth more close to the enemy General.
 const PRESSURE = [0, 0, 4, 4, 9, 7, 6, 8, 0];
+/** CLOSENESS[p][q]: 10 less the steps along the lines from p to q, or 0 if there are more. */
+const CLOSENESS = Array.from({ length: POINTS }, (_, p) => Array.from({ length: POINTS }, (__, q) => (
+  Math.max(0, 10 - Math.abs(colOf(p) - colOf(q)) - Math.abs(rowOf(p) - rowOf(q))))));
 
 /** Static evaluation in (-1, 1) for the side to move. */
-export function evaluate(pos) {
-  const darkValues = [poolMean(pos, RED) + 15, poolMean(pos, -RED) + 15];
-  const gRed = pos.generalPoint(RED);
-  const gBlack = pos.generalPoint(-RED);
+function evaluate(pos) {
+  const darkValues = [poolMean(pos, RED) + 15, poolMean(pos, BLACK) + 15];
+  const nearRed = CLOSENESS[pos.generalPoint(RED)];
+  const nearBlack = CLOSENESS[pos.generalPoint(BLACK)];
   let score = 0;
-  for (let p = 0; p < 90; p++) {
+  for (let p = 0; p < POINTS; p++) {
     const v = pos.board[p];
     if (v === 0) continue;
-    const s = Math.sign(v);
-    const t = Math.abs(v);
-    let value = pieceValue(pos, p, darkValues);
-    if (PRESSURE[t]) {
-      const g = s > 0 ? gBlack : gRed;
-      const distance = Math.abs((p % 9) - (g % 9)) + Math.abs(((p / 9) | 0) - ((g / 9) | 0));
-      value += PRESSURE[t] * Math.max(0, 10 - distance);
-    }
-    score += s * value;
+    const value = pieceValue(pos, p, darkValues) + PRESSURE[Math.abs(v)] * (v > 0 ? nearBlack : nearRed)[p];
+    score += v > 0 ? value : -value;
   }
   if (pos.turn !== RED) score = -score;
   return 0.98 * Math.tanh(score / EVAL_SCALE);
@@ -119,7 +116,9 @@ export class Searcher {
     this.onInfo = onInfo;
     this.nodes = 0;
     this.start = Date.now();
+    /** The main line from each level on: of the node there, and of the move last tried in it. */
     this.lines = [];
+    this.moveLines = [];
     this.answered = false;
   }
 
@@ -173,7 +172,7 @@ export class Searcher {
       ranked.push({ move: m, value: v, breakdown });
       if (v > bestValue) {
         bestValue = v;
-        bestLine = this.lineOf(0);
+        bestLine = this.moveLines[0];
       }
       if (v > alpha) alpha = v;
     }
@@ -187,21 +186,8 @@ export class Searcher {
       value: top.value,
       line: bestLine,
       ranked,
-      candidates: full ? ranked.slice(0, this.wantCandidates).map((r) => this.describe(pos, r)) : [],
+      candidates: ranked.slice(0, this.wantCandidates).map(describe),
     };
-  }
-
-  describe(pos, r) {
-    const c = { move: decisionCode(r.move), ev: toEv(r.value) };
-    if (r.breakdown && r.breakdown.length > 1) {
-      const total = r.breakdown.reduce((s, b) => s + b.weight, 0);
-      c.reveals = r.breakdown.map((b) => ({ as: TYPE_LETTERS[b.reveal], p: round4(b.weight / total), ev: toEv(b.value) }));
-    }
-    return c;
-  }
-
-  lineOf(level) {
-    return this.moveLines?.[level] ? this.moveLines[level].slice() : [];
   }
 
   /** Does the current position (top of the stack) repeat one since the last irreversible move? */
@@ -218,11 +204,12 @@ export class Searcher {
   }
 
   orderMoves(pos, moves) {
-    const darkValues = [poolMean(pos, RED), poolMean(pos, -RED)];
+    const darkValues = [poolMean(pos, RED), poolMean(pos, BLACK)];
     const score = (m) => {
-      const to = m >> 7;
-      if (pos.board[to] === 0) return Math.abs(pos.board[m & 127]) === DARK ? -1 : -2;
-      return pieceValue(pos, to, darkValues) * 16 - pieceValue(pos, m & 127, darkValues) / 64;
+      const from = moveFrom(m);
+      const to = moveTo(m);
+      if (pos.board[to] === 0) return Math.abs(pos.board[from]) === DARK ? -1 : -2;
+      return pieceValue(pos, to, darkValues) * 16 - pieceValue(pos, from, darkValues) / 64;
     };
     return moves.map((m) => [score(m), m]).sort((a, b) => b[0] - a[0]).map((x) => x[1]);
   }
@@ -233,22 +220,29 @@ export class Searcher {
    */
   moveValue(pos, m, depth, alpha, beta, level, breakdown = null, quiet = false) {
     const outcomes = outcomesOf(pos, m).sort((a, b) => b.weight - a.weight);
-    if (!this.moveLines) this.moveLines = [];
+    const from = moveFrom(m);
+    const to = moveTo(m);
     const child = (o, a, b) => {
-      const irreversible = o.reveal !== 0 || pos.board[m >> 7] !== 0;
       const undo = pos.makeMove(m, o.reveal, o.captured);
-      this.stack.push({ hash: hashOf(pos), irreversible });
       try {
-        return quiet ? -this.quiesce(pos, -b, -a, depth, level + 1) : -this.negamax(pos, depth, -b, -a, level + 1);
-      } finally {
+        // The quiescence search does not look for repetitions, so it needs no hashes.
+        if (quiet) return -this.quiesce(pos, -b, -a, depth, level + 1);
+        this.stack.push({ hash: hashOf(pos), irreversible: o.reveal !== 0 || undo.target !== 0 });
+        const value = -this.negamax(pos, depth, -b, -a, level + 1);
         this.stack.pop();
+        return value;
+      } finally {
         pos.unmakeMove(undo);
       }
     };
-    const code = (o) => formatMoveCode({ from: m & 127, to: m >> 7, reveal: o.reveal, captured: o.captured });
+    // The line goes on with the likeliest outcome, which comes first.
+    const extendLine = () => {
+      const { reveal, captured } = outcomes[0];
+      this.moveLines[level] = [formatMoveCode({ from, to, reveal, captured }), ...this.lines[level + 1]];
+    };
     if (outcomes.length === 1) {
       const v = child(outcomes[0], alpha, beta);
-      this.moveLines[level] = [code(outcomes[0]), ...(this.lines[level + 1] || [])];
+      extendLine();
       return v;
     }
     const total = outcomes.reduce((s, o) => s + o.weight, 0);
@@ -261,7 +255,7 @@ export class Searcher {
       let b = breakdown ? 1 : Math.min(1, (beta * total - sum + rest) / o.weight);
       if (a > b) a = b;
       const x = child(o, a, b);
-      if (i === 0) this.moveLines[level] = [code(o), ...(this.lines[level + 1] || [])];
+      if (i === 0) extendLine();
       if (breakdown) breakdown.push({ reveal: o.reveal, weight: o.weight, value: x });
       sum += o.weight * x;
       done += o.weight;
@@ -285,7 +279,7 @@ export class Searcher {
       const v = this.moveValue(pos, m, depth - 1, alpha, beta, level);
       if (v > best) {
         best = v;
-        this.lines[level] = this.moveLines[level].slice();
+        this.lines[level] = this.moveLines[level];
       }
       if (v > alpha) alpha = v;
       if (alpha >= beta) break;
@@ -310,13 +304,13 @@ export class Searcher {
       best = stand;
       // Captures by revealed pieces only: a capture by a dark piece is a chance
       // node, and branching on reveals here would swamp the search.
-      moves = legalMoves(pos, true).filter((m) => Math.abs(pos.board[m & 127]) !== DARK);
+      moves = legalMoves(pos, true).filter((m) => Math.abs(pos.board[moveFrom(m)]) !== DARK);
     }
     for (const m of this.orderMoves(pos, moves)) {
       const v = this.moveValue(pos, m, qdepth - 1, alpha, beta, level, null, true);
       if (v > best) {
         best = v;
-        this.lines[level] = this.moveLines[level].slice();
+        this.lines[level] = this.moveLines[level];
       }
       if (v > alpha) alpha = v;
       if (alpha >= beta) break;
@@ -325,8 +319,20 @@ export class Searcher {
   }
 }
 
-export const toEv = (v) => round4((v + 1) / 2);
+/** A root move as a candidate of an info message (spec 7, section 7). */
+function describe({ move, value, breakdown }) {
+  const candidate = { move: decisionCode(move), ev: toEv(value) };
+  if (breakdown.length > 1) {
+    const total = breakdown.reduce((s, b) => s + b.weight, 0);
+    candidate.reveals = breakdown.map((b) => ({ as: TYPE_LETTERS[b.reveal], p: round4(b.weight / total), ev: toEv(b.value) }));
+  }
+  return candidate;
+}
+
 const round4 = (x) => Math.round(x * 10000) / 10000;
+
+/** A value in [-1, 1] as an expected score. */
+export const toEv = (v) => round4((v + 1) / 2);
 
 /** Upper bound, in own moves, on a proven kill found at `depth` (quiescence included). */
 export function killBound(value, depth) {

@@ -110,7 +110,7 @@
     "newgame": {
       "type": "object",
       "required": ["type"],
-      "properties": { "type": { "const": "newgame" }, "rules": { "$ref": "#/$defs/ruleset" }, "side": { "enum": ["red", "black", null] } }
+      "properties": { "type": { "const": "newgame" }, "rules": { "$ref": "#/$defs/ruleset" }, "side": { "enum": ["red", "black"] } }
     },
     "position": {
       "type": "object",

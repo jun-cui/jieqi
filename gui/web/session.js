@@ -1,261 +1,259 @@
-// The host side of JEP for the GUI (spec 7). The engine process runs on the
-// server; this class holds the dialogue: hello, options, newgame, position,
-// go and stop. Only stop, ping and quit may be sent during a search, so a new
-// request stops the running search and waits for its move before it is sent.
+// The host side of JEP for the GUI (spec 7). The engines' processes run on the server, which passes
+// on what is said. A session keeps up the dialogue with one: hello, options, newgame, position, go
+// and stop. While it searches an engine takes only stop, ping and quit, so a new search stops the
+// one that runs and waits for its move.
+
+import { lastWords } from 'jieqi-shared/web/text.js';
 
 const HOST = { name: 'Jieqi GUI' };
+/** How long an engine may take to say hello. */
+const HELLO_MS = 15000;
+const STDERR_KEEP = 4000;
+/** The errors after which there is no answer to a `go` (spec 7, section 10). */
+const NO_SEARCH = new Set(['bad-position', 'unsupported-view', 'unsupported-rules', 'internal']);
 
-let refs = 0;
-const byHandle = new Map();
-const byRef = new Map();
-let routed = null;
+/** What a search or a start ends with that was called off here. */
+export class CalledOff extends Error {}
 
-function route(socket) {
-  if (routed === socket) return;
-  routed = socket;
-  socket.on('message', (m) => {
-    if (m.op === 'engine') byHandle.get(m.handle)?._event(m);
-    else if (m.op === 'spawned' || m.op === 'spawn-error') {
-      const w = byRef.get(m.ref);
-      byRef.delete(m.ref);
-      if (m.op === 'spawned') w?.resolve(m);
-      else w?.reject(new Error(m.error));
-    }
-  });
-  // The server ends a page's engines when its connection drops.
-  socket.on('close', () => {
-    for (const s of [...byHandle.values()]) s._event({ kind: 'exit', code: null, error: 'the connection to the server was lost' });
-  });
+/** The page's engines: has the server start and end their processes, and tells each session what its process says. */
+export class EngineLink {
+  constructor(socket) {
+    this.socket = socket;
+    this.sessions = new Map();
+    this.count = 0;
+    socket.on('message', ({ op, handle, ...event }) => {
+      if (op === 'engine') this.sessions.get(handle)?.hear(event);
+    });
+    // The server ends a page's engines when its connection drops.
+    socket.on('close', () => {
+      for (const session of [...this.sessions.values()]) session.hear({ kind: 'exit', error: 'the connection to the server was lost' });
+    });
+  }
+
+  /** Starts the engine `id` for `session`, with the network chosen for it, and gives it its handle. */
+  open(session, { id, network }) {
+    const handle = ++this.count;
+    this.sessions.set(handle, session);
+    this.socket.send({ op: 'spawn', handle, id, network });
+    return handle;
+  }
+
+  send(handle, msg) {
+    this.socket.send({ op: 'send', handle, msg });
+  }
+
+  kill(handle) {
+    this.socket.send({ op: 'kill', handle });
+  }
+
+  /** The process is of no interest any more. */
+  forget(handle) {
+    this.sessions.delete(handle);
+  }
 }
 
-export class EngineSession extends EventTarget {
-  constructor(socket, entry) {
-    super();
-    this.socket = socket;
-    this.entry = entry;
-    this.handle = null;
+/** An engine's exit code in words: ended from outside, crashed (a Windows status), or the code. */
+function exitText(code) {
+  if (code === 4294967295 || code === -1 || typeof code === 'string') return 'its process was ended';
+  return code > 255 ? `it crashed (0x${code.toString(16).toUpperCase()})` : `exit code ${code}`;
+}
+
+export class EngineSession {
+  /**
+   * @param {EngineLink} link
+   * @param {{id, name, network, options}} engine  the engine, the network it is given, and the options set for it
+   * @param {object} listener   what happens is told to its onSearch(request) as a search starts,
+   *                            onInfo(info, request), onDone() after a search, onError({ code, message }),
+   *                            and onExit(text) if the engine stops by itself
+   */
+  constructor(link, engine, listener) {
+    this.link = link;
+    this.engine = engine;
+    this.listener = listener;
+    this.state = 'starting';   // then idle, searching, stopping, and at last dead
     this.hello = null;
-    this.state = 'starting'; // starting | idle | searching | stopping | dead
-    this.searchId = null;
-    this.current = null;
-    this.pending = null;
-    this.rules = null;
-    this.counter = 0;
-    this.waiters = [];
+    /** What it was started from, as the server's filesOf says: { program, network }. */
+    this.files = null;
     this.stderr = '';
-    this.optionValues = {};
-    route(socket);
+    /** The options set since it started, and those of them the engine has not been sent. */
+    this.values = {};
+    this.unsent = {};
+    this.starting = null;      // the promise of start(), while it is open
+    this.timer = 0;            // for its hello
+    this.current = null;       // the search that runs
+    this.pending = null;       // the one after it
+    this.game = null;          // the game the engine knows, and its rules
+    this.searches = 0;
   }
 
-  get name() {
-    return this.entry.name;
-  }
-
+  /** The options the engine has. */
   get options() {
     return Array.isArray(this.hello?.options) ? this.hello.options : [];
   }
 
-  get features() {
-    return this.hello?.features ?? [];
+  get searching() {
+    return !!this.current;
   }
 
-  get busy() {
-    return this.state === 'searching' || this.state === 'stopping';
-  }
-
-  /** The files the engine was started from: { program: { path, modified }, network } (see the server). */
-  async start() {
-    const ref = `r${++refs}`;
-    const spawned = await new Promise((resolve, reject) => {
-      byRef.set(ref, { resolve, reject });
-      this.socket.send({ op: 'spawn', ref, id: this.entry.id, network: this.entry.network ?? null });
-    });
-    this.handle = spawned.handle;
-    this.files = spawned.files ?? null;
-    byHandle.set(this.handle, this);
-    this.send({ type: 'hello', protocol: 'jep', host: HOST });
-    try {
-      this.hello = await this.expect((m) => m.type === 'hello', 15000);
-    } catch (err) {
-      this.quit();
-      throw new Error(`${this.name} did not say hello: ${err.message}${this.stderr ? ` (${this.stderr.trim().slice(-200)})` : ''}`);
-    }
-    for (const [name, value] of Object.entries(this.entry.presets ?? {})) {
-      if (this.options.some((o) => o.name === name)) this.setOption(name, value);
-    }
-    this.state = 'idle';
-    this._dispatch('ready', {});
-    this._next();
-    return this.hello;
-  }
-
-  send(msg) {
-    if (!this.handle || this.state === 'dead') return;
-    this.socket.send({ op: 'send', handle: this.handle, msg });
-  }
-
-  _dispatch(type, detail) {
-    this.dispatchEvent(new CustomEvent(type, { detail }));
-  }
-
-  expect(match, timeoutMs = 10000) {
+  /** Starts the engine. Resolves once it is ready. */
+  start() {
     return new Promise((resolve, reject) => {
-      const w = { match, resolve, reject };
-      w.timer = setTimeout(() => {
-        const k = this.waiters.indexOf(w);
-        if (k >= 0) this.waiters.splice(k, 1);
-        reject(new Error(`no answer within ${timeoutMs / 1000} s`));
-      }, timeoutMs);
-      this.waiters.push(w);
+      this.starting = { resolve, reject };
+      this.timer = setTimeout(() => {
+        const said = lastWords(this.stderr);
+        this._end(new Error(`${this.engine.name} did not say hello within ${HELLO_MS / 1000} s${said && `: ${said}`}`), { kill: true });
+      }, HELLO_MS);
+      this.handle = this.link.open(this, this.engine);
     });
   }
 
-  _event(ev) {
-    if (ev.kind === 'message') {
-      const msg = ev.msg;
-      const i = this.waiters.findIndex((w) => w.match(msg));
-      if (i >= 0) {
-        const [w] = this.waiters.splice(i, 1);
-        clearTimeout(w.timer);
-        w.resolve(msg);
-      }
-      this._message(msg);
-    } else if (ev.kind === 'stderr') {
-      this.stderr = (this.stderr + ev.text).slice(-4000);
-    } else if (ev.kind === 'exit') {
-      if (this.state === 'dead') return;
-      this.state = 'dead';
-      byHandle.delete(this.handle);
-      for (const w of this.waiters.splice(0)) {
-        clearTimeout(w.timer);
-        w.reject(new Error('the engine exited'));
-      }
-      this.current?.reject?.(new Error('the engine exited'));
-      this.pending?.reject?.(new Error('the engine exited'));
-      this.current = null;
-      this.pending = null;
-      this._dispatch('exit', { code: ev.code, error: ev.error, stderr: this.stderr });
-    }
+  /** Ends the engine. What waits for it is called off. */
+  close() {
+    this._end(new CalledOff('closed'), { kill: true });
+  }
+
+  _end(error, { kill = false } = {}) {
+    if (this.state === 'dead') return;
+    this.state = 'dead';
+    clearTimeout(this.timer);
+    if (kill) this.link.kill(this.handle);
+    this.link.forget(this.handle);
+    const { starting, current, pending } = this;
+    this.starting = this.current = this.pending = null;
+    for (const waiting of [starting, current, pending]) waiting?.reject(error);
+  }
+
+  _send(msg) {
+    this.link.send(this.handle, msg);
+  }
+
+  // ---------------------------------------------------------------- What the engine says
+
+  hear({ kind, files, msg, text, code, error }) {
+    if (kind === 'started') {
+      this.files = files;
+      this._send({ type: 'hello', protocol: 'jep', host: HOST });
+    } else if (kind === 'stderr') this.stderr = (this.stderr + text).slice(-STDERR_KEEP);
+    else if (kind === 'exit') this._exited(code, error);
+    else this._message(msg);
+  }
+
+  _exited(code, error) {
+    const why = error ?? (lastWords(this.stderr) || exitText(code));
+    const wasReady = !this.starting;
+    const stopped = new Error(`${this.engine.name} stopped: ${why}`);
+    this._end(stopped);
+    if (wasReady) this.listener.onExit(stopped.message);
   }
 
   _message(msg) {
-    if (msg.type === 'info') {
-      if (msg.id === this.searchId && this.current) this._dispatch('info', { info: msg, request: this.current });
-    } else if (msg.type === 'move' || msg.type === 'resign') {
-      if (msg.id !== this.searchId) return;
-      const req = this.current;
-      this.searchId = null;
-      this.current = null;
-      this.state = 'idle';
-      this._dispatch('bestmove', { msg, request: req });
-      req?.resolve?.(msg);
-      this._next();
-    } else if (msg.type === 'error') {
-      this._dispatch('engine-error', { code: msg.code, message: msg.message });
-      if (this.busy && ['bad-position', 'unsupported-view', 'unsupported-rules', 'internal'].includes(msg.code)) {
-        const req = this.current;
-        this.searchId = null;
-        this.current = null;
-        this.state = 'idle';
-        req?.reject?.(new Error(`${msg.code}: ${msg.message}`));
-        this._next();
-      }
+    const { current } = this;
+    const ours = current && msg.id === current.id;
+    if (msg.type === 'hello' && this.starting) this._ready(msg);
+    else if (msg.type === 'info' && ours) this.listener.onInfo(msg, current);
+    else if ((msg.type === 'move' || msg.type === 'resign') && ours) this._done(() => current.resolve(msg));
+    else if (msg.type === 'error') {
+      this.listener.onError(msg);
+      if (current && NO_SEARCH.has(msg.code)) this._done(() => current.reject(new Error(`${msg.code}: ${msg.message}`)));
     }
   }
 
-  setOption(name, value) {
-    this.optionValues[name] = value;
-    if (this.busy || this.state === 'starting') {
-      this.pendingOptions = { ...(this.pendingOptions ?? {}), [name]: value };
-      return;
+  _ready(hello) {
+    clearTimeout(this.timer);
+    this.hello = hello;
+    this.state = 'idle';
+    for (const { name } of this.options) {
+      if (name in this.engine.options) this.setOption(name, this.engine.options[name]);
     }
-    this.send({ type: 'option', name, value });
+    this.starting.resolve();
+    this.starting = null;
+    this._next();
+  }
+
+  _done(settle) {
+    this.current = null;
+    this.state = 'idle';
+    settle();
+    this.listener.onDone();
+    this._next();
+  }
+
+  // ---------------------------------------------------------------- What it is told
+
+  /** Sets an option: at once, or as soon as the search that runs is over. */
+  setOption(name, value) {
+    this.values[name] = value;
+    this.unsent[name] = value;
+    if (this.state === 'idle') this._sendOptions();
+  }
+
+  _sendOptions() {
+    for (const [name, value] of Object.entries(this.unsent)) this._send({ type: 'option', name, value });
+    this.unsent = {};
   }
 
   /**
-   * Search a position: { rules, position: {type:'position', view, start, moves}, candidates, infinite, limits,
-   * clock }, where `clock` is a function giving the clocks (spec 7, section 9). A running search is stopped
-   * first. Resolves with the engine's move message.
+   * Searches a position. `request` has the `position` message, the `rules`, the `game` it belongs
+   * to (any object that stands for it), and for `go` its `limits`, `candidates`, `infinite`, and
+   * `clock`, a function that gives the clocks as the search starts. Whatever else it has is for the
+   * listener. A search that runs is stopped, and one that waits is called off. Resolves with the
+   * engine's `move` or `resign`.
    */
-  analyze(req) {
-    if (this.state === 'dead') return Promise.reject(new Error('the engine is not running'));
-    this.pending?.reject?.(new Error('superseded'));
-    const p = new Promise((resolve, reject) => {
-      this.pending = { ...req, resolve, reject };
+  search(request) {
+    return new Promise((resolve, reject) => {
+      if (this.state === 'dead') throw new Error(`${this.engine.name} is not running`);
+      this.pending?.reject(new CalledOff('superseded'));
+      this.pending = { ...request, resolve, reject };
+      this._stopSearch();
+      this._next();
     });
-    p.catch(() => {});
-    if (this.state === 'idle') this._next();
-    else if (this.state === 'searching') {
-      this.state = 'stopping';
-      this.send({ type: 'stop' });
-    }
-    return p;
   }
 
-  /** Stop: the running search answers with its move; nothing new starts. */
+  /** Stops: the search that runs answers with its move, and nothing new starts. */
   stop() {
-    if (this.pending) {
-      this.pending.reject?.(new Error('stopped'));
-      this.pending = null;
-    }
-    if (this.state === 'searching') {
-      this.state = 'stopping';
-      this.send({ type: 'stop' });
-    }
+    this.pending?.reject(new CalledOff('stopped'));
+    this.pending = null;
+    this._stopSearch();
   }
 
-  /** Ask for the move now: the running search stops, or the next one stops as soon as it starts. */
+  /** Asks for the move now: of the search that runs, or of the next one as soon as it has started. */
   moveNow() {
-    if (this.state === 'searching') {
-      this.state = 'stopping';
-      this.send({ type: 'stop' });
-    } else if (this.pending) this.pending.hurry = true;
+    if (this.pending) this.pending.hurry = true;
+    else this._stopSearch();
+  }
+
+  _stopSearch() {
+    if (this.state !== 'searching') return;
+    this.state = 'stopping';
+    this._send({ type: 'stop' });
   }
 
   _next() {
     if (this.state !== 'idle' || !this.pending) return;
-    if (this.pendingOptions) {
-      for (const [name, value] of Object.entries(this.pendingOptions)) this.send({ type: 'option', name, value });
-      this.pendingOptions = null;
-    }
-    const req = this.pending;
+    const request = this.pending;
+    const { game, rules, position, limits, candidates, infinite, clock, hurry } = request;
     this.pending = null;
-    // newgame clears the engine's hash table, so it is sent only when the game itself changes,
-    // not each time the engine switches between analyzing and playing.
-    if (req.rules !== this.rules || req.tree !== this.tree) {
-      this.send({ type: 'newgame', rules: req.rules });
-      this.rules = req.rules;
-      this.tree = req.tree;
+    this._sendOptions();
+    // newgame clears what the engine remembers, so it is sent for another game only, and not each
+    // time the engine goes from analyzing to playing.
+    if (game !== this.game) {
+      this.game = game;
+      this._send({ type: 'newgame', rules });
     }
-    this.send(req.position);
-    const id = `a${++this.counter}`;
-    const go = { type: 'go', id };
-    if (req.infinite) go.infinite = true;
-    if (req.limits) go.limits = req.limits;
-    // Read only now, so that waiting for the search before this one costs the engine no time.
-    if (req.clock) go.clock = req.clock();
-    if (req.candidates) go.candidates = req.candidates;
-    this.searchId = id;
-    this.current = { ...req, id, startedAt: performance.now() };
+    this._send(position);
+    this.current = request;
+    this.current.id = `a${++this.searches}`;
     this.state = 'searching';
-    this.send(go);
-    // Move now was pressed before this search could start: it answers at once.
-    if (req.hurry) {
-      this.state = 'stopping';
-      this.send({ type: 'stop' });
-    }
-    this._dispatch('search', { request: this.current });
-  }
-
-  quit() {
-    if (this.handle) {
-      this.socket.send({ op: 'kill', handle: this.handle });
-      byHandle.delete(this.handle);
-    }
-    if (this.state !== 'dead') {
-      this.state = 'dead';
-      this.current?.reject?.(new Error('closed'));
-      this.pending?.reject?.(new Error('closed'));
-    }
+    this._send({
+      type: 'go',
+      id: this.current.id,
+      ...(infinite && { infinite }),
+      ...(limits && { limits }),
+      // Read only now, so that waiting for the search before this one costs the engine no time.
+      ...(clock && { clock: clock() }),
+      ...(candidates && { candidates }),
+    });
+    if (hurry) this._stopSearch();
+    this.listener.onSearch(request);
   }
 }

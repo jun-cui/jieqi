@@ -166,7 +166,7 @@ fn games() {
         let mut forbidden: Vec<(String, String)> = game
             .forbidden_moves()
             .into_iter()
-            .map(|(mv, offence)| (mv.to_string(), offence.name().to_string()))
+            .map(|(mv, offense)| (mv.to_string(), offense.name().to_string()))
             .collect();
         forbidden.sort();
         let expected: Vec<(String, String)> = list(&vector["forbidden"])

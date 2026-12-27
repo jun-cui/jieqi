@@ -2,7 +2,7 @@
 //! run inside one program; and the tally of a match.
 
 use jieqi_core::{
-    Game, Layout, Move, MoveCode, Outcome, Pool, Position, Reason, Record, RecordResult, Ruleset,
+    Game, Layout, Move, Outcome, Played, Pool, Position, Reason, Record, RecordResult, Ruleset,
     Side, View, draw_layout, seeded_layout,
 };
 use serde_json::{Value, json};
@@ -20,25 +20,20 @@ pub struct Table {
 }
 
 impl Table {
-    /// A game from the start with a layout drawn from `rng`, or from a seed.
-    pub fn new(rng: &mut Rng, seed: Option<&str>) -> Table {
+    /// A game from the beginning, with the layout that a seed stands for.
+    pub fn seeded(seed: &str) -> Table {
         let start = Position::start();
-        match seed {
-            Some(seed) => {
-                let layout = seeded_layout(&start, seed).expect("a non-empty seed");
-                Table::with_layout(start, layout)
-            }
-            None => Table::from_position(start, rng),
-        }
+        let layout = seeded_layout(&start, seed).expect("a non-empty seed");
+        Table::new(start, layout)
     }
 
-    /// A game from any position, its dark pieces dealt anew from its pools, which both sides know.
-    pub fn from_position(start: Position, rng: &mut Rng) -> Table {
+    /// A game from any position, its dark pieces dealt from its pools, which both sides know.
+    pub fn dealt(start: Position, rng: &mut Rng) -> Table {
         let layout = draw_layout(&start, &mut || (rng.next_u64() >> 32) as u32);
-        Table::with_layout(start, layout)
+        Table::new(start, layout)
     }
 
-    fn with_layout(start: Position, layout: Layout) -> Table {
+    fn new(start: Position, layout: Layout) -> Table {
         let arbiter = Game::with_layout(start.clone(), layout, Ruleset::JIEQI).expect("a layout");
         let views = [Game::new(start.clone(), Ruleset::JIEQI), Game::new(start, Ruleset::JIEQI)];
         Table { arbiter, views }
@@ -49,13 +44,14 @@ impl Table {
         &self.views[side.index()]
     }
 
-    /// Plays a move, sending each side its own view of the outcome.
-    pub fn play(&mut self, mv: Move) {
-        let played = *self.arbiter.play(MoveCode::decision(mv)).expect("a legal move");
-        for side in Side::ALL {
+    /// Plays a move, sending each side its own view of the outcome. Returns the arbiter's.
+    pub fn play(&mut self, mv: Move) -> Played {
+        let played = *self.arbiter.play(mv.into()).expect("a legal move");
+        for (side, view) in Side::ALL.into_iter().zip(&mut self.views) {
             let code = played.code_for(View::of(side), self.arbiter.rules());
-            self.views[side.index()].play(code).expect("the same move in each view");
+            view.play(code).expect("the same move in each view");
         }
+        played
     }
 
     /// The pools as each side knows them and as they are: Red's as Red knows it, Red's true one
@@ -162,23 +158,12 @@ mod tests {
 
     #[test]
     fn each_side_sees_only_its_own_captures() {
-        let mut table = Table::new(&mut Rng::new(1), Some("demo"));
+        let mut table = Table::seeded("demo");
         // Red's piece on h2 takes the dark piece on h9: Red is told what it was, Black is not.
-        table.play(Move::parse("h2h9").unwrap());
-        let red = table
-            .view(Side::Red)
-            .moves()
-            .last()
-            .unwrap()
-            .code_for(View::Red, table.arbiter.rules());
-        let black = table
-            .view(Side::Black)
-            .moves()
-            .last()
-            .unwrap()
-            .code_for(View::Black, table.arbiter.rules());
-        assert_eq!(red.to_string(), "h2h9=S:A");
-        assert_eq!(black.to_string(), "h2h9=S:?");
+        let played = table.play(Move::parse("h2h9").unwrap());
+        assert_eq!(played.code.to_string(), "h2h9=S:A");
+        let codes = Side::ALL.map(|side| table.view(side).moves()[0].code.to_string());
+        assert_eq!(codes, ["h2h9=S:A", "h2h9=S:?"]);
         assert_eq!(table.outcome(), Outcome::Draw, "an unfinished game counts as a draw");
     }
 }

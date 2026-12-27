@@ -8,6 +8,7 @@ of the side to move, divided by four; the engine turns it into its score scale (
 from __future__ import annotations
 
 import struct
+from pathlib import Path
 
 import torch
 import torch.nn as nn
@@ -142,9 +143,14 @@ def quantize(model: Nnue, description: str, output_offsets: list[float] | None =
             i8(model.l4.weight[s], WEIGHT_SCALE),
         ]
     body = b"".join(parts)
-    return body + struct.pack("<Q", checksum(body))
+    return body + struct.pack("<Q", loader.fnv1a(body))
 
 
-def checksum(body: bytes) -> int:
-    """FNV-1a 64 of the file body, computed by the loader library exactly as the engine does."""
-    return loader.fnv1a(body)
+def net_format(path: Path) -> int | None:
+    """The format version a network file states, or None if it cannot be read."""
+    try:
+        with open(path, "rb") as file:
+            head = file.read(8)
+    except OSError:
+        return None
+    return int.from_bytes(head[4:], "little") if len(head) == 8 and head.startswith(MAGIC) else None

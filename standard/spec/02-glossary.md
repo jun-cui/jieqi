@@ -84,9 +84,9 @@ The English follows current usage for Xiangqi and Jieqi, in American spelling. A
 | trap | 困毙 | kùnbì | Having no legal move without being under jiang, which also loses. |
 | chase | 捉 | zhuō | A move that creates a new threat against a piece, as defined in rule 9.5. |
 | idle move | 闲着 | xiánzhāo | A move that is neither a jiang nor a chase. |
-| perpetual jiang | 长将 | chángjiāng | Giving jiang with every move of a repetition span; the more serious offence. |
+| perpetual jiang | 长将 | chángjiāng | Giving jiang with every move of a repetition span; the more serious offense. |
 | perpetual chase | 长捉 | chángzhuō | Giving jiang or chasing with every move of a span, with at least one chase. |
-| offender | 犯规方 | fànguī fāng | The side whose offence in a repetition span is the more serious (rule 9.7). |
+| offender | 犯规方 | fànguī fāng | The side whose offense in a repetition span is the more serious (rule 9.7). |
 | forbidden move | 禁着 | jìnzhāo | A move that would make its side the offender of a repetition; it is not legal (rule 9.8). |
 | change of move | 变着 | biànzhāo | Playing something else than a forbidden move, as the offender has to. |
 | natural move limit | 自然限着 | zìrán xiànzhāo | The draw after 120 moves without a capture. |

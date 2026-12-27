@@ -1,22 +1,26 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fileURLToPath } from 'node:url';
-import { EngineProcess, runMatch } from '../host/match.js';
+import { EngineProcess, analyze, BASELINE } from '../host/engine.js';
+import { runMatch } from '../host/match.js';
 import { START_JPS, Game, validateRecord, redactRecord } from '../src/index.js';
 
-const ENGINE = `node "${fileURLToPath(new URL('../engine/baseline.js', import.meta.url))}"`;
+/** Run `session` with a baseline engine that has been greeted, and quit it afterwards. */
+async function withEngine(session) {
+  const e = new EngineProcess(BASELINE);
+  try {
+    await session(e, await e.hello('test'));
+  } finally {
+    await e.quit();
+  }
+}
 
 test('a JEP session: hello, position, go, move, play, ping, stop, errors', async () => {
-  const e = new EngineProcess(ENGINE, { label: 'engine' });
-  try {
-    e.send({ type: 'hello', protocol: 'jep', host: { name: 'test' } });
-    const hello = await e.expect((m) => m.type === 'hello');
+  await withEngine(async (e, hello) => {
     assert.equal(hello.protocol, 'jep');
     assert.ok(hello.views.includes('red'));
     e.send({ type: 'newgame', rules: 'jieqi', side: 'red' });
     e.send({ type: 'position', view: 'red', start: START_JPS, moves: [] });
-    e.send({ type: 'go', id: 'g1', limits: { depth: 2 }, candidates: 2 });
-    const move = await e.expect((m) => m.type === 'move' && m.id === 'g1');
+    const move = await e.go({ id: 'g1', limits: { depth: 2 }, candidates: 2 });
     assert.match(move.move, /^[a-i][0-9][a-i][0-9]$/);
     assert.ok(move.score.ev >= 0 && move.score.ev <= 1);
     const infos = e.drain('info');
@@ -40,28 +44,57 @@ test('a JEP session: hello, position, go, move, play, ping, stop, errors', async
     e.send({ type: 'stop' });
     const stopped = await e.expect((m) => m.type === 'move' && m.id === 'g2', 5000);
     assert.match(stopped.move, /^[a-i][0-9][a-i][0-9]$/);
-    e.send({ type: 'frobnicate' });
-    assert.equal((await e.expect((m) => m.type === 'error')).code, 'unknown-type');
+    for (const [message, code] of [
+      [{ type: 'frobnicate' }, 'unknown-type'], [{ type: 'constructor' }, 'unknown-type'],
+      [{}, 'bad-message'], [null, 'bad-message'], [5, 'bad-message'],
+    ]) {
+      e.send(message);
+      assert.equal((await e.expect((m) => m.type === 'error')).code, code, JSON.stringify(message));
+    }
     e.send({ type: 'newgame', rules: 'jieqi+unknown-modifier' });
     assert.equal((await e.expect((m) => m.type === 'error')).code, 'unsupported-rules');
-  } finally {
-    await e.quit();
-  }
+    e.send({ type: 'position', view: 'white', start: START_JPS, moves: [] });
+    assert.equal((await e.expect((m) => m.type === 'error')).code, 'unsupported-view');
+  });
+});
+
+test('a draw offer is judged by this game, not by the last one', async () => {
+  await withEngine(async (e) => {
+    const accepts = async () => {
+      e.send({ type: 'offer', kind: 'draw' });
+      return (await e.expect((m) => m.type === 'reply')).accept;
+    };
+    assert.equal(await accepts(), false);
+    // Two Chariots down.
+    e.send({ type: 'position', view: 'red', start: '3g5/9/9/r8/8r/9/9/9/9/4G4 r - - 0 1', moves: [] });
+    const { score } = await e.go({ id: 'g1', limits: { depth: 1 } });
+    assert.ok(score.ev < 0.35);
+    assert.equal(await accepts(), true);
+    e.send({ type: 'newgame' });
+    assert.equal(await accepts(), false);
+  });
+});
+
+test('an engine that has exited fails every wait, before and after', async () => {
+  const e = new EngineProcess(BASELINE, { label: 'the engine' });
+  await e.hello('test');
+  const waiting = assert.rejects(e.expect((m) => m.type === 'pong', Infinity), /the engine exited/);
+  await e.quit();
+  await waiting;
+  await assert.rejects(e.expect((m) => m.type === 'pong', Infinity), /the engine exited/);
+  e.send({ type: 'ping' });
+  await e.quit();
 });
 
 test('a clock lasts, and a move is played however little time there is', { timeout: 60000 }, async () => {
-  const e = new EngineProcess(ENGINE, { label: 'engine' });
-  // The answer to "go" here, and how long it took.
-  const go = async (start, message) => {
-    e.send({ type: 'position', view: 'public', start, moves: [] });
-    const began = performance.now();
-    e.send({ type: 'go', ...message });
-    const answer = await e.expect((m) => ['move', 'resign', 'error'].includes(m.type));
-    return { type: answer.type, ms: performance.now() - began };
-  };
-  try {
-    e.send({ type: 'hello', protocol: 'jep', host: { name: 'test' } });
-    await e.expect((m) => m.type === 'hello');
+  await withEngine(async (e) => {
+    // The answer to "go" here, and how long it took.
+    const go = async (start, message) => {
+      e.send({ type: 'position', view: 'public', start, moves: [] });
+      const began = performance.now();
+      const answer = await e.go(message);
+      return { type: answer.type, ms: performance.now() - began };
+    };
     // Out of time before the first iteration is done.
     const attacked = 'xxxxgxxxx/9/1x7/x1x1x1x2/9/S8/2X1X1XrX/1X5XE/9/XXXXGX2X r A2E1H2R2C1S4 a2e2h2r1c1s5 1 4';
     for (const limits of [{ time_ms: 1 }, { nodes: 1 }]) assert.equal((await go(attacked, { limits })).type, 'move');
@@ -72,30 +105,25 @@ test('a clock lasts, and a move is played however little time there is', { timeo
       left -= ms;
       assert.ok(left > 0, `out of time after ${made} moves`);
     }
-  } finally {
-    await e.quit();
-  }
+  });
 });
 
 test('an arbiter position needs the layout field while there are dark pieces', async () => {
-  const e = new EngineProcess(ENGINE, { label: 'engine' });
-  try {
-    e.send({ type: 'hello', protocol: 'jep', host: { name: 'test' } });
-    await e.expect((m) => m.type === 'hello');
+  await withEngine(async (e) => {
     e.send({ type: 'position', view: 'arbiter', start: START_JPS, moves: [] });
     assert.equal((await e.expect((m) => m.type === 'error')).code, 'bad-position');
-    e.send({ type: 'position', view: 'arbiter', start: '3g5/9/9/9/9/9/S8/9/9/4G4 r - - 0 1', moves: [] });
-    e.send({ type: 'go', id: 'g1', limits: { depth: 1 } });
-    assert.equal((await e.expect((m) => m.type === 'move' || m.type === 'error')).id, 'g1');
-  } finally {
-    await e.quit();
-  }
+  });
+  const { move, info } = await analyze(BASELINE, {
+    view: 'arbiter', start: '3g5/9/9/9/9/9/S8/9/9/4G4 r - - 0 1', depth: 1, candidates: 3,
+  });
+  assert.equal(move.type, 'move');
+  assert.equal(info.candidates.length, 3);
 });
 
 test('a hosted match: records validate, and each engine gets its own full history', { timeout: 60000 }, async () => {
   const transcript = [];
   const { game, record } = await runMatch({
-    red: ENGINE, black: ENGINE, seed: 'protocol-test', depth: 1, maxMoves: 12, transcript,
+    red: BASELINE, black: BASELINE, seed: 'protocol-test', depth: 1, maxMoves: 12, transcript,
   });
   assert.ok(game.result);
   assert.deepEqual(validateRecord(record).errors, []);

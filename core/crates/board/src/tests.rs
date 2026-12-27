@@ -1,7 +1,7 @@
 //! The rules, one at a time, on positions set up for them.
 
 use super::*;
-use crate::zobrist::splitmix64;
+use crate::splitmix::splitmix64;
 
 const START: &str = "xxxxgxxxx/9/1x5x1/x1x1x1x1x/9/9/X1X1X1X1X/1X5X1/9/XXXXGXXXX r";
 

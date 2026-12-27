@@ -34,6 +34,11 @@ impl MoveCode {
         MoveCode { mv, reveal: None, disclosure: None }
     }
 
+    /// A move that revealed the piece making it as this.
+    pub const fn revealing(mv: Move, identity: PieceType) -> MoveCode {
+        MoveCode { mv, reveal: Some(identity), disclosure: None }
+    }
+
     /// The identity of the captured dark piece, if the writer was told it.
     pub const fn told(&self) -> Option<PieceType> {
         match self.disclosure {
@@ -117,6 +122,7 @@ mod tests {
         assert_eq!(code.reveal, Some(PieceType::Cannon));
         assert_eq!(code.disclosure, Some(Disclosure::Told(PieceType::Horse)));
         assert_eq!(MoveCode::decision(code.mv).to_string(), "b2b9");
+        assert_eq!(MoveCode::revealing(code.mv, PieceType::Soldier).to_string(), "b2b9=S");
     }
 
     #[test]

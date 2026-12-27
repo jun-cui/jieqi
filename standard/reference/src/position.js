@@ -7,11 +7,10 @@
 // the identity of every dark piece in board order.
 
 import {
-  RED, BLACK, GENERAL, ADVISOR, SOLDIER, DARK, POOL_TYPES, FULL_COUNT,
-  pointOf, colOf, rowOf, pieceLetter, letterPiece, poolTypeOf, TYPE_LETTERS,
-  inPalace, isDarkHome, sideIndex, GENERAL_POINT, ROLE, HOME,
+  RED, BLACK, GENERAL, ADVISOR, SOLDIER, DARK, POINTS, POOL_TYPES, FULL_COUNT, TYPE_LETTERS,
+  pointOf, pointName, pieceLetter, letterPiece, poolTypeOf, inPalace, isDarkHome, sideIndex,
 } from './board.js';
-import { generalInDanger } from './movegen.js';
+import { findGeneral, generalInDanger, moveFrom, moveTo } from './movegen.js';
 
 export class JPSError extends Error {
   constructor(message) {
@@ -24,12 +23,15 @@ export class JPSError extends Error {
 export const BOARD_ORDER = [];
 for (let r = 9; r >= 0; r--) for (let c = 0; c < 9; c++) BOARD_ORDER.push(pointOf(c, r));
 
+/** The natural move limit: the limit count at which the game is drawn (rule 8.3). */
+export const MOVE_LIMIT = 120;
+
 export const START_JPS =
   'xxxxgxxxx/9/1x5x1/x1x1x1x1x/9/9/X1X1X1X1X/1X5X1/9/XXXXGXXXX r A2E2H2R2C2S5 a2e2h2r2c2s5 0 1';
 
 export class Position {
   constructor() {
-    this.board = new Int8Array(90);
+    this.board = new Int8Array(POINTS);
     this.turn = RED;
     /** pools[0] is Red's pool, pools[1] is Black's; each is indexed by type code. */
     this.pools = [new Int8Array(9), new Int8Array(9)];
@@ -99,14 +101,13 @@ export class Position {
   darkCount(side) {
     const target = side * DARK;
     let n = 0;
-    for (let p = 0; p < 90; p++) if (this.board[p] === target) n++;
+    for (const v of this.board) if (v === target) n++;
     return n;
   }
 
+  /** The point side's General stands on, or -1 if the board has none. */
   generalPoint(side) {
-    const g = side * GENERAL;
-    for (let p = 0; p < 90; p++) if (this.board[p] === g) return p;
-    return -1;
+    return findGeneral(this.board, side);
   }
 
   boardField() {
@@ -115,7 +116,8 @@ export class Position {
 
   /** Fields 1-4: the part of the position that repetition compares (rule 9.1). */
   key() {
-    return `${formatBoard(this.board)} ${this.turn === RED ? 'r' : 'b'} ${formatPool(this.pools[0], RED)} ${formatPool(this.pools[1], BLACK)}`;
+    const turn = this.turn === RED ? 'r' : 'b';
+    return `${formatBoard(this.board)} ${turn} ${formatPool(this.pools[0], RED)} ${formatPool(this.pools[1], BLACK)}`;
   }
 
   /** Canonical JPS. The layout field is written only when asked for, and only while dark pieces are left. */
@@ -124,10 +126,6 @@ export class Position {
     const letters = layout ? this.layoutString() : '';
     if (letters) s += ' ' + letters;
     return s;
-  }
-
-  toString() {
-    return this.toJPS();
   }
 
   /** Layout letters for the dark pieces, in board order. */
@@ -158,18 +156,18 @@ export class Position {
       const generals = [];
       const revealed = new Int8Array(9);
       let darks = 0;
-      for (let p = 0; p < 90; p++) {
+      for (let p = 0; p < POINTS; p++) {
         const v = b[p];
-        if (v === 0 || Math.sign(v) !== side) continue;
+        if (Math.sign(v) !== side) continue;
         const t = Math.abs(v);
         if (t === GENERAL) generals.push(p);
         else if (t === DARK) {
           darks++;
-          if (!isDarkHome(side, p)) out.push(`${name} dark piece on ${pname(p)}, which is not one of ${name}'s starting points`);
+          if (!isDarkHome(side, p)) out.push(`${name} dark piece on ${pointName(p)}, which is not one of ${name}'s starting points`);
         } else revealed[t]++;
       }
       if (generals.length !== 1) out.push(`${name} must have exactly one General, found ${generals.length}`);
-      else if (!inPalace(side, generals[0])) out.push(`${name} General on ${pname(generals[0])} is outside its palace`);
+      else if (!inPalace(side, generals[0])) out.push(`${name} General on ${pointName(generals[0])} is outside its palace`);
       const pool = this.pool(side);
       let size = 0;
       for (const t of POOL_TYPES) {
@@ -178,10 +176,10 @@ export class Position {
           out.push(`${name} has ${revealed[t]} revealed and ${pool[t]} pooled ${TYPE_LETTERS[t]}, more than ${FULL_COUNT[t]}`);
         }
       }
-      if (size < darks) out.push(`${name} pool holds ${size} identities for ${darks} dark pieces`);
+      if (size < darks) out.push(`${name} has more dark pieces (${darks}) than identities in its pool (${size})`);
       if (this.layout) {
         const counted = new Int8Array(9);
-        for (let p = 0; p < 90; p++) if (b[p] === side * DARK) counted[this.layout[p]]++;
+        for (const p of this.darkPoints(side)) counted[this.layout[p]]++;
         for (const t of POOL_TYPES) {
           if (counted[t] !== pool[t]) {
             out.push(`${name} layout does not match the pool for ${TYPE_LETTERS[t]} (an arbiter position has no unknown captures)`);
@@ -196,12 +194,10 @@ export class Position {
         out.push(`${waiting === RED ? 'Red' : 'Black'} is not to move but its General is under jiang or faces the other General`);
       }
     }
-    if (this.limitCount > 120) out.push('limit count above 120 cannot occur: the game ends at 120');
+    if (this.limitCount > MOVE_LIMIT) {
+      out.push(`limit count above ${MOVE_LIMIT} cannot occur: the game ends at ${MOVE_LIMIT}`);
+    }
     return out;
-  }
-
-  isValid() {
-    return this.problems().length === 0;
   }
 
   // -------------------------------------------------------------------------
@@ -210,8 +206,8 @@ export class Position {
   // holder of this position does not learn it.
 
   makeMove(move, reveal = 0, captured = 0) {
-    const from = move & 127;
-    const to = move >> 7;
+    const from = moveFrom(move);
+    const to = moveTo(move);
     const b = this.board;
     const piece = b[from];
     const target = b[to];
@@ -242,8 +238,8 @@ export class Position {
   }
 
   unmakeMove(undo) {
-    const from = undo.move & 127;
-    const to = undo.move >> 7;
+    const from = moveFrom(undo.move);
+    const to = moveTo(undo.move);
     const side = undo.piece > 0 ? RED : BLACK;
     const b = this.board;
     if (undo.piece === side * DARK) this.pools[sideIndex(side)][undo.reveal]++;
@@ -262,10 +258,6 @@ export class Position {
 
 // ---------------------------------------------------------------------------
 // Field codecs
-
-function pname(p) {
-  return 'abcdefghi'[colOf(p)] + rowOf(p);
-}
 
 function parseBoard(field, board) {
   const rows = field.split('/');
@@ -292,7 +284,7 @@ function parseBoard(field, board) {
   }
 }
 
-export function formatBoard(board) {
+function formatBoard(board) {
   const rows = [];
   for (let r = 9; r >= 0; r--) {
     let s = '';
@@ -324,7 +316,10 @@ function parsePool(field, side, pool) {
     if (!m) throw new JPSError(`pool "${field}" is malformed`);
     const letter = m[1];
     const isUpper = letter === letter.toUpperCase();
-    if (isUpper !== (side === RED)) throw new JPSError(`pool "${field}": ${side === RED ? 'Red' : 'Black'} pool letters must be ${side === RED ? 'uppercase' : 'lowercase'}`);
+    if (isUpper !== (side === RED)) {
+      const rule = side === RED ? 'Red pool letters must be uppercase' : 'Black pool letters must be lowercase';
+      throw new JPSError(`pool "${field}": ${rule}`);
+    }
     const t = poolTypeOf(letter.toUpperCase());
     if (!t) throw new JPSError(`pool "${field}": "${letter}" cannot be dark`);
     const k = POOL_TYPES.indexOf(t);
@@ -335,10 +330,10 @@ function parsePool(field, side, pool) {
   }
 }
 
-export function formatPool(pool, side) {
+function formatPool(pool, side) {
   let s = '';
   for (const t of POOL_TYPES) {
-    if (pool[t] > 0) s += (side === RED ? TYPE_LETTERS[t] : TYPE_LETTERS[t].toLowerCase()) + pool[t];
+    if (pool[t] > 0) s += pieceLetter(side * t) + pool[t];
   }
   return s || '-';
 }
@@ -351,7 +346,7 @@ function parseCount(field, name, min) {
 }
 
 function parseLayout(field, board) {
-  const layout = new Int8Array(90);
+  const layout = new Int8Array(POINTS);
   const darks = BOARD_ORDER.filter((p) => Math.abs(board[p]) === DARK);
   if (field.length !== darks.length) {
     throw new JPSError(`layout has ${field.length} letters for ${darks.length} dark pieces`);
@@ -361,10 +356,10 @@ function parseLayout(field, board) {
     const piece = letterPiece(ch);
     const t = Math.abs(piece);
     if (t < ADVISOR || t > SOLDIER) throw new JPSError(`layout letter "${ch}" is not an identity a dark piece can have`);
-    if (Math.sign(piece) !== Math.sign(board[p])) throw new JPSError(`layout letter ${i + 1} ("${ch}") has the wrong case for the dark piece on ${pname(p)}`);
+    if (Math.sign(piece) !== Math.sign(board[p])) {
+      throw new JPSError(`layout letter ${i + 1} ("${ch}") has the wrong case for the dark piece on ${pointName(p)}`);
+    }
     layout[p] = t;
   });
   return layout;
 }
-
-export { GENERAL_POINT, ROLE, HOME };

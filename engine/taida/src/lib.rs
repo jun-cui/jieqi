@@ -8,24 +8,22 @@
 //! searching side knows, and that network is trained from self-play alone. The protocol, the
 //! limits and the match tools come from [`jieqi_engine_kit`].
 //!
-//! | module       | contents                                                          |
-//! |--------------|-------------------------------------------------------------------|
-//! | [`score`]    | the score scale, expected scores and proven results               |
-//! | [`pos`]      | the position the search works on                                  |
-//! | [`nnue`]     | the network: features, accumulators, integer inference            |
-//! | [`search`]   | iterative deepening, alpha-beta with chance nodes, threads, time  |
-//! | [`protocol`] | the engine as the protocol drives it                              |
-//! | [`data`]     | the training records self-play writes                             |
-//! | [`selfplay`] | games for training, and matches between networks                  |
-//! | [`tune`]     | tuning the search's parameters by self-play (SPSA)                |
-//! | [`vary`]     | new positions made from recorded ones, to train on                |
+//! | module       | contents                                                              |
+//! |--------------|-----------------------------------------------------------------------|
+//! | [`score`]    | the score scale, expected scores and proven results                   |
+//! | [`pos`]      | the position the search works on                                      |
+//! | [`nnue`]     | the network: features, accumulators, integer inference                |
+//! | [`search`]   | iterative deepening, alpha-beta with chance nodes, threads, time      |
+//! | [`protocol`] | the engine as the protocol drives it                                  |
+//! | [`data`]     | the training records self-play writes                                 |
+//! | [`games`]    | games against itself: self-play, matches, and tuning the search       |
+//! | [`vary`]     | new positions made from recorded ones, to train on                    |
 
 pub mod data;
+pub mod games;
 pub mod nnue;
 pub mod pos;
 pub mod protocol;
 pub mod score;
 pub mod search;
-pub mod selfplay;
-pub mod tune;
 pub mod vary;

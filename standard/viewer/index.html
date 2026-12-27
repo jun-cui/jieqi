@@ -6,12 +6,13 @@
 <title>Jieqi record viewer</title>
 <style>
   :root {
+    color-scheme: light dark;
     --bg: #f6f3ec; --panel: #fffdf8; --ink: #1f1d1a; --muted: #6f6a60; --line: #d9d1c1;
     --board: #e9c98f; --grid: #6b4a1f; --red: #b3261e; --black: #1f2a33; --accent: #2f6f5e;
     --dark-piece: #3b3530; --highlight: rgba(47, 111, 94, 0.28);
   }
   @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) {
+    :root {
       --bg: #161513; --panel: #201e1b; --ink: #ece7dc; --muted: #a39d90; --line: #3a362f;
       --board: #8a6a3a; --grid: #2b1e0d; --red: #ff8a7a; --black: #cfe3f0; --accent: #6fc2a8;
       --dark-piece: #0f0e0c; --highlight: rgba(111, 194, 168, 0.30);
@@ -48,7 +49,9 @@
   .moves td.current { background: var(--highlight); }
   .moves code { color: var(--muted); font-size: 12px; margin-left: 6px; }
   code, .mono { font-family: ui-monospace, "Cascadia Code", Menlo, monospace; font-size: 12.5px; overflow-wrap: anywhere; }
-  .ok { color: var(--accent); } .bad { color: var(--red); }
+  .ok { color: var(--accent); }
+  .bad, .red { color: var(--red); }
+  .black { color: var(--black); }
   .result { font-weight: 600; }
   .eval { display: flex; gap: 8px; align-items: center; }
   .eval .track { flex: 1; height: 12px; background: var(--black); border-radius: 6px; overflow: hidden; }
@@ -62,6 +65,7 @@
     <select id="example" aria-label="Example record">
       <option value="../examples/demo-match/game-arbiter.jgr">Demonstration match (arbiter)</option>
       <option value="../examples/demo-match/game-red.jgr">Demonstration match (red)</option>
+      <option value="../examples/demo-match/game-black.jgr">Demonstration match (black)</option>
       <option value="../examples/demo-match/game-public.jgr">Demonstration match (public)</option>
     </select>
     <label class="file">Open .jgr… <input id="file" type="file" accept=".jgr,.json,application/json" hidden></label>
@@ -70,7 +74,7 @@
 </header>
 <main>
   <section class="card">
-    <svg id="board" viewBox="0 0 560 620" role="img" aria-label="Board"></svg>
+    <svg id="board" viewBox="0 0 572 632" role="img" aria-label="Board"></svg>
     <div class="nav">
       <button id="first">First</button>
       <button id="prev">Back</button>

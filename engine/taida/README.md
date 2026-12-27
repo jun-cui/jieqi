@@ -6,7 +6,7 @@ Taida plays and analyzes Jieqi (揭棋) over the engine protocol of [jieqi-stand
 
 ```bash
 cargo build --release -p taida     # target/release/taida(.exe)
-cargo profile-build                    # the same program, about 5% faster
+cargo profile-build                # the same program, about 2% faster
 ```
 
 The second takes Rust's LLVM tools (`rustup component add llvm-tools`) and about a minute; [below](#speed) is what it does. Training builds the engine that way by itself.
@@ -158,7 +158,7 @@ The evaluation is an efficiently updatable neural network (NNUE), computed in in
 
 The network sees the pools of the view it is asked about, so its value is the expected result *for someone who knows what that side knows*: a pool larger than the dark pieces on the board tells it that its side has lost pieces it could not identify, and that the opponent knows more.
 
-**Why threat inputs.** Say my Chariot stands on e4, Black's Cannon on e9 and a Black Horse on e7 between them. Whether my Chariot is attacked depends on three points at once: the Cannon, exactly one piece between, and nothing else in the way. Piece inputs give the first layer one weight per piece and point, added up, and no sum of such weights can say "attacked over exactly one screen", or "this file is open", or "this Horse's leg is free". The network had to learn such things from the positions they lead to, and mostly could not. With threat inputs "Black's Cannon on e9 attacks my Chariot on e4" is one input and "my Horse on d2 defends it" another, so hanging pieces, forks and exchanges are visible in the evaluation itself, not only to the search. Trained on the same 46 million positions as a network without them, a network with their first version, which did not say where the attacker stands, won 57.9% of 4,000 games against it at 5,000 nodes a move: +55 ± 11 Elo.
+**Why threat inputs.** Say my Chariot stands on e4, Black's Cannon on e9 and a Black Horse on e7 between them. Whether my Chariot is attacked depends on three points at once: the Cannon, exactly one piece between, and nothing else in the way. Piece inputs give the first layer one weight per piece and point, added up, and no sum of such weights can say "attacked over exactly one screen", or "this column is open", or "this Horse's leg is free". The network had to learn such things from the positions they lead to, and mostly could not. With threat inputs "Black's Cannon on e9 attacks my Chariot on e4" is one input and "my Horse on d2 defends it" another, so hanging pieces, forks and exchanges are visible in the evaluation itself, not only to the search. Trained on the same 46 million positions as a network without them, a network with their first version, which did not say where the attacker stands, won 57.9% of 4,000 games against it at 5,000 nodes a move: +55 ± 11 Elo.
 
 **Rounding.** The engine computes the network in integers, so its output is the trainer's rounded, and the rounding is noise added to every evaluation. Measured layer by layer on a trained network (each part rounded alone, the rest left exact), most of it comes from the hidden layers' byte weights: the first hidden layer's on a grid of 1/128 move the output by 0.043 logits on average, the output layer's on 1/64 by 0.025 and the second hidden layer's by 0.015; the first layer and the activations by under 0.01 each, and all together 0.056 logits (22 score units), twice that in one position in a hundred. Finer grids (1/256 and 1/128 for the hidden layers, 16 bits for the output layer) round less than half as much, but made no difference in games: generation 172 written that way against itself as it is scored −5 ± 7 Elo at 5,000 nodes a move (8,000 games) and +2 ± 10 at 20,000, and another network written both ways +2 ± 7. Rounding of this size is lost in the search's own noise, and the format stays as it is.
 
@@ -199,7 +199,7 @@ A network file (`.jnn`, 36 MB) holds a short header with the layer sizes and a d
 
 ## Speed
 
-One thread of a Ryzen 7 7800X3D: about 2.8 million nodes per second in `bench 5`, built by `cargo profile-build`. Self-play runs 39 games a second at 5,000 nodes a move on 15 threads, 21 at 10,000 and 5.1 at 40,000. The attacks a move changes, the dearest part of making it, are only worked out when an evaluation needs them, since about half the moves the search makes lead to none (a table cutoff right after the move, say); and the table's slots for the new position start loading as soon as a move is made. Together they make the search about 10% faster, and self-play at 40,000 nodes a move 8% faster. The search always works out the root's sums, so every evaluation updates from a position a ply or two back, even when the transposition table spared it the positions between; long searches, which find most evaluations in the table, gain the most from that.
+One thread of a Ryzen 7 7800X3D: about 3.1 million nodes per second in `bench 5`, built by `cargo profile-build`, and 2.8 million with the network of generation 255. Self-play runs 42 games a second at 5,000 nodes a move on 15 threads, 22 at 10,000 and 5.2 at 40,000. The attacks a move changes, the dearest part of making it, are only worked out when an evaluation needs them, since about half the moves the search makes lead to none (a table cutoff right after the move, say); and the table's slots for the new position start loading as soon as a move is made. Together they make the search about 10% faster, and self-play at 40,000 nodes a move 8% faster. The search always works out the root's sums, so every evaluation updates from a position a ply or two back, even when the transposition table spared it the positions between; long searches, which find most evaluations in the table, gain the most from that.
 
 **Outcomes share their work.** Four evaluations in five are of the outcomes of a reveal: the same move and the same captured piece, with another identity arriving each time. So a reveal is applied in two steps. The first, for the piece that leaves, the one it takes and the lines that open and close, is the same for every outcome, and its sums are kept; the second adds the few rows of the identity that arrives. While one outcome is searched, the table's slots for the next one load. Together that takes the search from 1,683 to 1,487 processor cycles a node, 13% more nodes a second, and it searches the same nodes as before.
 
@@ -207,14 +207,18 @@ One thread of a Ryzen 7 7800X3D: about 2.8 million nodes per second in `bench 5`
 
 **The first hidden layer** waits for its loads more than for its arithmetic. So it takes sixteen inputs at a time, in all four lanes of a vector, against sixteen weights each of four outputs, and one load of the inputs serves four of the weights. That takes about 147 cycles an evaluation where groups of four inputs, each loaded for all sixteen outputs, took 190, though it makes the whole search only about half a percent faster. Skipping the groups that are zero, as Stockfish does, helped less (about 175 cycles, with the units sorted by how often they are active): even then more than half of the 128 groups are not zero. A layer of 32 units instead of 16 would cost the search 7% of its speed. Loading the rows of the attacks a move changes ahead of their use made the search no faster and is left out.
 
+**Written whole, read whole.** A processor hands a value that it has only just written to the next read of it at once, but only if one write holds all that is read; otherwise the read waits. The search did that wherever it wrote two small numbers and read them back as one. So both sides' pools now lie in a single number, which every reveal changes and the key of the next position is made of, and the list of what a move changes is filled in where it stays instead of copied there. That is 5.5% more nodes a second in `bench`, whose positions are full of dark pieces, and 2% in whole games.
+
+**Short searches fade little.** Every search begins by fading what the last one learned about moves, to 70%. The largest of those tables has 4 MB, but after a search of 5,000 nodes only one in twelve of its rows holds anything, so the others are skipped. That makes self-play 6% faster at 5,000 nodes a move; at 20,000 it makes little difference.
+
 **One network for every engine.** The arena runs many engines at a time, each a process of its own, and the processor's cache would have to hold as many copies of the network, 36 MB each. So engines that load the same network keep one copy of it between them (on Windows; [`memory`](../kit/src/memory.rs) in the kit): 5.4% more nodes a second for each of eight engines that search at the same time and 2.4% for each of four, while one alone is as fast as before.
 
-**A profile of its own search.** `cargo profile-build` ([`profile-build`](../profile-build)) compiles the program twice, as chess engines are built. The first program has counters in its code and searches the positions of `bench`; the second is laid out for what they counted, such as which way each branch goes and which calls are worth inlining. It plays the same, node for node, only faster: 4.7 ± 1.0% in `bench 5`, 5.5 ± 0.8% in games at 20,000 nodes a move on one thread and 6.4 ± 2.2% at 40,000 on 15 threads, each time the same games by both programs. What is searched for the profile makes no difference: self-play with generation 229 gained no more than `bench` with the zero network, which needs no network file.
+**A profile of its own search.** `cargo profile-build` ([`profile-build`](../profile-build)) compiles the program twice, as chess engines are built. The first program has counters in its code and searches the positions of `bench`; the second is laid out for what they counted, such as which way each branch goes and which calls are worth inlining. It plays the same, node for node, only faster: 2% in `bench 5` and in self-play on 15 threads, and up to 1% in self-play on one, each time the same games by both programs. What is searched for the profile makes little difference: a profile of self-play with generation 255 gained at most 1% more than one of `bench` with the zero network, which needs no network file.
 
 ## Tests and conformance
 
 ```bash
-cargo test --release -p taida
+cargo test -p taida
 ```
 
 The unit tests check the score scale, every network input and its incremental updates against a full recomputation, the vector code against the portable code, network files, the transposition table, the chance-node search against plain expectimax, kill detection and training records. `tests/jep.rs` runs the engine checks of spec 9, section 3 against the real program. A game hosted by the standard's own arbiter (`node standard/reference/bin/jieqi.js match --red "target\release\taida.exe" ...`) runs without a protocol error and its records validate.
@@ -231,13 +235,11 @@ src/protocol.rs     the engine as the protocol drives it: its name, options and 
 src/score.rs        the score scale, expected scores, proven results
 src/pos.rs          the position the search works on
 src/nnue/           the network: inputs, accumulators, layers, file format
-src/search/         threads and when to stop (mod.rs), the transposition table, histories and
-                    corrections, bench
+src/search/         the threads of a search (mod.rs), the transposition table, histories and
+                    corrections, exchanges, how long to think, bench
   params.rs         every number the search uses, which matches and tuning can change
-  searcher.rs       one thread: iterative deepening, alpha-beta, quiescence, the rules in the tree
-  searcher/         chance nodes, move ordering and exchanges, the search's tests
-src/selfplay.rs     self-play games, and matches between networks and search parameters
-src/tune.rs         tuning the search's parameters by self-play (SPSA)
+  searcher/         one thread: the root, alpha-beta, chance nodes, quiescence, move ordering
+src/games/          self-play, matches between networks and search parameters, tuning (SPSA)
 src/data.rs         training records
 src/vary.rs         new positions made from recorded ones
 tests/jep.rs        the protocol, against the program

@@ -10,272 +10,187 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
-from dataclasses import dataclass
+from ctypes import POINTER, byref, c_char_p, c_float, c_int32, c_int64, c_size_t, c_uint32, c_uint64, c_void_p
+from functools import cache
 from pathlib import Path
 
 import numpy as np
+import torch
 
 from jieqi_train.runs import REPO
 
-# The bytes of a training record (engine/taida/src/data.rs has their layout).
-RECORD_SIZE = 64
+# How Cargo names the library on this system.
+LIBRARY = {"win32": "taida_loader.dll", "darwin": "libtaida_loader.dylib"}.get(sys.platform, "libtaida_loader.so")
 # Whose knowledge a position is seen with, as the loader numbers them.
-MOVER, OPPONENT, PUBLIC, ARBITER = 0, 1, 2, 3
+MOVER, OPPONENT, PUBLIC = 0, 1, 2
 
 
-class ArchInfo(ctypes.Structure):
+class Arch(ctypes.Structure):
+    """The sizes the engine's network has, which the model has to match."""
+
     _fields_ = [
-        ("piece_features", ctypes.c_uint32),
-        ("features_per_bucket", ctypes.c_uint32),
-        ("max_pieces", ctypes.c_uint32),
-        ("threat_features", ctypes.c_uint32),
-        ("threat_groups", ctypes.c_uint32),
-        ("max_threats", ctypes.c_uint32),
-        ("l1", ctypes.c_uint32),
-        ("l2", ctypes.c_uint32),
-        ("l3", ctypes.c_uint32),
-        ("stacks", ctypes.c_uint32),
-        ("format_version", ctypes.c_uint32),
-        ("record_version", ctypes.c_uint32),
+        ("piece_features", c_uint32),
+        ("features_per_bucket", c_uint32),
+        ("max_pieces", c_uint32),
+        ("threat_features", c_uint32),
+        ("threat_groups", c_uint32),
+        ("max_threats", c_uint32),
+        ("l1", c_uint32),
+        ("l2", c_uint32),
+        ("l3", c_uint32),
+        ("stacks", c_uint32),
+        ("format_version", c_uint32),
     ]
 
 
 class LoaderConfig(ctypes.Structure):
     _fields_ = [
-        ("batch_size", ctypes.c_uint32),
-        ("threads", ctypes.c_uint32),
-        ("seed", ctypes.c_uint64),
-        ("lam", ctypes.c_float),
-        ("knowledge", ctypes.c_float * 4),
-        ("skip_jiang", ctypes.c_uint8),
-        ("skip_capture", ctypes.c_uint8),
-        ("skip_proven", ctypes.c_uint8),
-        ("mirror", ctypes.c_uint8),
-        ("min_ply", ctypes.c_uint32),
+        ("batch_size", c_uint32),
+        ("threads", c_uint32),
+        ("seed", c_uint64),
+        ("lam", c_float),
+        ("knowledge", c_float * 4),
     ]
 
 
 class CBatch(ctypes.Structure):
     # The library's numbers of features and starts are below 2^31, and PyTorch wants them signed.
     _fields_ = [
-        ("capacity", ctypes.c_uint32),
-        ("n_pieces", ctypes.c_uint32),
-        ("n_threats", ctypes.c_uint32),
-        ("pieces", ctypes.POINTER(ctypes.c_int32)),
-        ("piece_starts", ctypes.POINTER(ctypes.c_int32)),
-        ("threats", ctypes.POINTER(ctypes.c_int32)),
-        ("threat_starts", ctypes.POINTER(ctypes.c_int32)),
-        ("stack", ctypes.POINTER(ctypes.c_int64)),
-        ("target", ctypes.POINTER(ctypes.c_float)),
-        ("score", ctypes.POINTER(ctypes.c_float)),
-        ("result", ctypes.POINTER(ctypes.c_float)),
+        ("capacity", c_uint32),
+        ("n_pieces", c_uint32),
+        ("n_threats", c_uint32),
+        ("pieces", POINTER(c_int32)),
+        ("piece_starts", POINTER(c_int32)),
+        ("threats", POINTER(c_int32)),
+        ("threat_starts", POINTER(c_int32)),
+        ("stack", POINTER(c_int64)),
+        ("target", POINTER(c_float)),
+        ("score", POINTER(c_float)),
+        ("result", POINTER(c_float)),
     ]
 
 
-def library_path() -> Path:
-    """The library that `TAIDA_LOADER` names, or the one Cargo builds in the repository."""
-    override = os.environ.get("TAIDA_LOADER")
-    if override:
-        return Path(override)
-    if sys.platform == "win32":
-        name = "taida_loader.dll"
-    elif sys.platform == "darwin":
-        name = "libtaida_loader.dylib"
-    else:
-        name = "libtaida_loader.so"
-    return REPO / "target" / "release" / name
+# The library's functions: what each takes and returns.
+FUNCTIONS = {
+    "jl_info": ([POINTER(Arch)], None),
+    "jl_threat_groups": ([POINTER(c_int32)], None),
+    "jl_open": ([POINTER(c_char_p), c_uint32, POINTER(LoaderConfig)], c_void_p),
+    "jl_records": ([c_void_p], c_uint64),
+    "jl_next": ([c_void_p, POINTER(CBatch)], c_uint32),
+    "jl_fill": ([c_void_p, c_uint64, c_uint32, c_float, POINTER(CBatch)], c_uint32),
+    "jl_engine_eval": ([c_void_p, c_char_p, c_uint64, c_uint32, c_uint32, POINTER(c_int32)], c_int32),
+    "jl_close": ([c_void_p], None),
+    "jl_fnv1a": ([c_char_p, c_size_t], c_uint64),
+}
 
 
-_lib = None
-
-
+@cache
 def lib() -> ctypes.CDLL:
-    global _lib
-    if _lib is None:
-        path = library_path()
-        if not path.exists():
-            raise FileNotFoundError(
-                f"{path} is missing: build it with `cargo build --release -p taida-loader`"
-            )
-        _lib = ctypes.CDLL(str(path))
-        _lib.jl_info.argtypes = [ctypes.POINTER(ArchInfo)]
-        _lib.jl_threat_groups.argtypes = [ctypes.POINTER(ctypes.c_int32)]
-        _lib.jl_open.argtypes = [
-            ctypes.POINTER(ctypes.c_char_p),
-            ctypes.c_uint32,
-            ctypes.POINTER(LoaderConfig),
-        ]
-        _lib.jl_open.restype = ctypes.c_void_p
-        _lib.jl_records.argtypes = [ctypes.c_void_p]
-        _lib.jl_records.restype = ctypes.c_uint64
-        _lib.jl_next.argtypes = [ctypes.c_void_p, ctypes.POINTER(CBatch)]
-        _lib.jl_next.restype = ctypes.c_uint32
-        _lib.jl_fill.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_uint64,
-            ctypes.c_uint32,
-            ctypes.c_float,
-            ctypes.POINTER(CBatch),
-        ]
-        _lib.jl_fill.restype = ctypes.c_uint32
-        _lib.jl_engine_eval.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_char_p,
-            ctypes.c_uint64,
-            ctypes.c_uint32,
-            ctypes.c_uint32,
-            ctypes.POINTER(ctypes.c_int32),
-        ]
-        _lib.jl_engine_eval.restype = ctypes.c_int32
-        _lib.jl_close.argtypes = [ctypes.c_void_p]
-        _lib.jl_fnv1a.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
-        _lib.jl_fnv1a.restype = ctypes.c_uint64
-    return _lib
+    """The library that `TAIDA_LOADER` names, or the one Cargo builds in the repository."""
+    path = Path(os.environ.get("TAIDA_LOADER") or REPO / "target" / "release" / LIBRARY)
+    if not path.exists():
+        raise FileNotFoundError(f"{path} is missing: build it with `cargo build --release -p taida-loader`")
+    library = ctypes.CDLL(str(path))
+    for name, (takes, returns) in FUNCTIONS.items():
+        function = getattr(library, name)
+        function.argtypes, function.restype = takes, returns
+    return library
 
 
-def fnv1a(data: bytes) -> int:
-    """The checksum the engine puts at the end of a network file."""
-    return int(lib().jl_fnv1a(data, len(data)))
-
-
-@dataclass(frozen=True)
-class Arch:
-    piece_features: int
-    features_per_bucket: int
-    max_pieces: int
-    threat_features: int
-    threat_groups: int
-    max_threats: int
-    l1: int
-    l2: int
-    l3: int
-    stacks: int
-    format_version: int
-    record_version: int
-
-
+@cache
 def arch() -> Arch:
-    info = ArchInfo()
-    lib().jl_info(ctypes.byref(info))
-    return Arch(*(getattr(info, name) for name, _ in ArchInfo._fields_))
+    sizes = Arch()
+    lib().jl_info(byref(sizes))
+    return sizes
 
 
 def threat_groups() -> np.ndarray:
     """The group of every threat feature: that of all like it, wherever the attacker stands."""
     out = np.empty(arch().threat_features, dtype=np.int32)
-    lib().jl_threat_groups(out.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)))
+    lib().jl_threat_groups(out.ctypes.data_as(POINTER(c_int32)))
     return out
 
 
+def fnv1a(data: bytes) -> int:
+    """The checksum the engine puts at the end of a network file."""
+    return lib().jl_fnv1a(data, len(data))
+
+
 class Batch:
-    """Arrays for one batch, reused from call to call. `pieces` holds the active piece features of
+    """Tensors for one batch, reused from call to call. `pieces` holds the active piece features of
     one view after another, the side to move's view of every position and then the other side's,
     and `piece_starts` where each view's begin; `threats` and `threat_starts` the same of the
     threat features."""
 
-    def __init__(self, capacity: int, arch: Arch, pinned: bool = False):
-        self.capacity = capacity
-        self._pinned = []
+    def __init__(self, capacity: int, pinned: bool = False):
+        """Room for `capacity` positions; `pinned` for a GPU, which copies page-locked memory
+        several times faster than ordinary memory."""
 
-        def array(size, dtype):
-            # Page-locked memory, when a GPU will read it, copies to the GPU several times
-            # faster than ordinary memory.
-            if pinned:
-                import torch
+        def empty(size: int, dtype: torch.dtype) -> torch.Tensor:
+            return torch.empty(size, dtype=dtype, pin_memory=pinned)
 
-                t = torch.empty(size, dtype=getattr(torch, np.dtype(dtype).name), pin_memory=True)
-                self._pinned.append(t)
-                return t.numpy()
-            return np.empty(size, dtype=dtype)
-
-        self.pieces = array(2 * capacity * arch.max_pieces, np.int32)
-        self.piece_starts = array(2 * capacity, np.int32)
-        self.threats = array(2 * capacity * arch.max_threats, np.int32)
-        self.threat_starts = array(2 * capacity, np.int32)
-        self.stack = array(capacity, np.int64)
-        self.target = array(capacity, np.float32)
-        self.score = array(capacity, np.float32)
-        self.result = array(capacity, np.float32)
         self.size = 0
-        arrays = (self.pieces, self.piece_starts, self.threats, self.threat_starts,
-                  self.stack, self.target, self.score, self.result)
-        pointers = (a.ctypes.data_as(kind) for a, (_, kind) in zip(arrays, CBatch._fields_[3:]))
+        self.pieces = empty(2 * capacity * arch().max_pieces, torch.int32)
+        self.piece_starts = empty(2 * capacity, torch.int32)
+        self.threats = empty(2 * capacity * arch().max_threats, torch.int32)
+        self.threat_starts = empty(2 * capacity, torch.int32)
+        self.stack = empty(capacity, torch.int64)
+        self.target = empty(capacity, torch.float32)
+        self.score = empty(capacity, torch.float32)
+        self.result = empty(capacity, torch.float32)
+        arrays = (getattr(self, name) for name, _ in CBatch._fields_[3:])
+        pointers = (ctypes.cast(a.data_ptr(), kind) for a, (_, kind) in zip(arrays, CBatch._fields_[3:]))
         self.c = CBatch(capacity, 0, 0, *pointers)
 
-    def inputs(self):
+    def inputs(self) -> tuple[torch.Tensor, ...]:
         """What the network needs of the positions the batch holds now: pieces, piece_starts,
         threats, threat_starts, stack."""
         n = self.size
         return (self.pieces[: self.c.n_pieces], self.piece_starts[: 2 * n],
                 self.threats[: self.c.n_threats], self.threat_starts[: 2 * n], self.stack[:n])
 
-    def answers(self):
+    def answers(self) -> tuple[torch.Tensor, ...]:
         """What it should say about them: target, score, result."""
         n = self.size
         return self.target[:n], self.score[:n], self.result[:n]
 
 
 class Loader:
-    """Random batches from a set of record files."""
+    """The records of a set of files: random batches of them, made by `threads` threads, or all in
+    order. A position's target is its search's score, by the share `lam`, and its game's result;
+    `knowledge` says how often it is seen as the mover, the opponent, a spectator and the arbiter
+    know it."""
 
-    def __init__(
-        self,
-        paths,
-        batch_size: int = 16384,
-        threads: int = 4,
-        seed: int = 1,
-        lam: float = 0.5,
-        knowledge=(0.6, 0.25, 0.15, 0.0),
-        skip_jiang: bool = True,
-        skip_capture: bool = True,
-        skip_proven: bool = True,
-        mirror: bool = True,
-        min_ply: int = 0,
-        pinned: bool = False,
-    ):
-        self.arch = arch()
-        paths = [str(p) for p in paths]
-        array = (ctypes.c_char_p * len(paths))(*[p.encode() for p in paths])
-        config = LoaderConfig(
-            batch_size,
-            threads,
-            seed & 0xFFFFFFFFFFFFFFFF,
-            lam,
-            (ctypes.c_float * 4)(*knowledge),
-            int(skip_jiang),
-            int(skip_capture),
-            int(skip_proven),
-            int(mirror),
-            min_ply,
-        )
-        self.handle = lib().jl_open(array, len(paths), ctypes.byref(config))
+    def __init__(self, paths, batch_size: int = 16384, threads: int = 0, seed: int = 1, lam: float = 0.5,
+                 knowledge=(0.6, 0.25, 0.15, 0.0), pinned: bool = False):
+        paths = [str(path) for path in paths]
+        names = (c_char_p * len(paths))(*(path.encode() for path in paths))
+        config = LoaderConfig(batch_size, threads, seed, lam, (c_float * 4)(*knowledge))
+        self.handle = lib().jl_open(names, len(paths), byref(config))
         if not self.handle:
             raise RuntimeError(f"no records could be read from {paths}")
-        self.batch = Batch(batch_size, self.arch, pinned)
+        self.batch = Batch(batch_size, pinned) if threads else None
 
     def __len__(self) -> int:
-        return int(lib().jl_records(self.handle))
+        return lib().jl_records(self.handle)
 
     def next(self) -> Batch:
-        self.batch.size = lib().jl_next(self.handle, ctypes.byref(self.batch.c))
+        """The next random batch, in the place of the last one."""
+        self.batch.size = lib().jl_next(self.handle, byref(self.batch.c))
         if self.batch.size == 0:
-            raise RuntimeError("the loader produced no positions (are all records filtered out?)")
+            raise RuntimeError("the loader found no positions to learn from")
         return self.batch
 
-    def fill(self, first: int, knowledge: int, lam: float, batch: Batch) -> Batch:
-        batch.size = lib().jl_fill(self.handle, first, knowledge, lam, ctypes.byref(batch.c))
-        return batch
+    def fill(self, first: int, knowledge: int, lam: float, batch: Batch):
+        """Fills `batch` with the records from number `first` on, seen with `knowledge`."""
+        batch.size = lib().jl_fill(self.handle, first, knowledge, lam, byref(batch.c))
 
     def engine_eval(self, net_path, first: int, knowledge: int, count: int) -> np.ndarray:
+        """The engine's own output, with the network at `net_path`, for the positions `fill` gives
+        for the same `first` and `knowledge`: as many as there are, up to `count`."""
         out = np.empty(count, dtype=np.int32)
-        n = lib().jl_engine_eval(
-            self.handle,
-            str(net_path).encode(),
-            first,
-            knowledge,
-            count,
-            out.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-        )
+        n = lib().jl_engine_eval(self.handle, str(net_path).encode(), first, knowledge, count,
+                                 out.ctypes.data_as(POINTER(c_int32)))
         if n < 0:
             raise RuntimeError(f"the engine could not read {net_path}")
         return out[:n]
@@ -285,14 +200,8 @@ class Loader:
             lib().jl_close(self.handle)
             self.handle = None
 
-    def __enter__(self):
+    def __enter__(self) -> Loader:
         return self
 
-    def __exit__(self, *exc):
+    def __exit__(self, *_):
         self.close()
-
-    def __del__(self):
-        try:
-            self.close()
-        except Exception:
-            pass

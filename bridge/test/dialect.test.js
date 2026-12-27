@@ -1,27 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  Position, Game, START_JPS, RED, BLACK, CANNON, HORSE, SOLDIER, CHARIOT, UNKNOWN,
+  Position, Game, START_JPS, RED, BLACK, CANNON, HORSE, SOLDIER, CHARIOT, UNKNOWN, SeedStream, uniformInt,
   parsePoint, seededLayout, viewCode, parseRuleset,
 } from 'jieqi-standard';
 import {
-  START_FEN, toFen, fenToJps, toToken, tokenToCode, decisionOf, parseInfo, parseOption, jepOptionName,
-  jepOptionSpec, setOptionCommand, goCommand, evFromScore, lineFromUci, isPikafishFamily,
+  FEN_VIEWS, toFen, fenToJps, toToken, positionCommand, decisionOf, parseInfo, goCommand, evFromScore, lineFromUci, isPikafishFamily,
 } from '../dialect.js';
+import { parseOption, jepOptionName, jepOptionSpec, namedOptions, setOptionCommand } from '../options.js';
+import { tokenToCode } from './tokens.js';
 
 const P = parsePoint;
-
-/** A small seeded generator, so that the random games are the same every run. */
-function rng(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+const START_FEN = 'xxxxkxxxx/9/1x5x1/x1x1x1x1x/9/9/X1X1X1X1X/1X5X1/9/XXXXKXXXX w R2A2C2P5N2B2r2a2c2p5n2b2 0 1';
 
 test('positions: the start, and a position after a hidden capture, as the dialect writes them', () => {
   assert.equal(toFen(Position.start()), START_FEN);
@@ -40,6 +30,9 @@ test('positions: what engines print back is read leniently', () => {
   assert.equal(fenToJps('R3k4/R8/9/9/9/9/9/9/9/3K5 b  0 83'), 'R3g4/R8/9/9/9/9/9/9/9/3G5 b - - 0 83', "Pikafish's empty pool field");
   assert.throws(() => fenToJps('xxxxkxxxx/9 w Q2 0 1'), /piece letter|cannot be in a pool/);
   assert.throws(() => fenToJps('R3k4/R8/9/9/9/9/9/9/9/3K5 x - 0 1'), /side to move/);
+  assert.throws(() => fenToJps('R3k4/R8/9/9/9/9/9/9/9/3K5 w K1 0 1'), /cannot be in a pool/);
+  assert.throws(() => fenToJps('R3k4/R8/9/9/9/9/9/9/9/3K5 w R2? 0 1'), /not a pool field/);
+  assert.throws(() => fenToJps('nothing'), /side to move/);
 });
 
 test('moves: every kind of token, with and without the padding of lone reveals', () => {
@@ -66,13 +59,13 @@ test('moves: every kind of token, with and without the padding of lone reveals',
 test('moves: random games read back exactly, in every view, padded or not', () => {
   for (const rules of ['jieqi', 'jieqi+open-capture']) {
     for (let g = 0; g < 12; g++) {
-      const random = rng(1000 + g);
+      const random = new SeedStream(`bridge-${g}`);
       const start = Position.start();
       const arbiter = new Game(Position.start().setLayout(seededLayout(start, `bridge-${g}`)), { rules });
-      const views = Object.fromEntries(['red', 'black', 'public'].map((v) => [v, new Game(Position.start(), { rules })]));
+      const views = Object.fromEntries(FEN_VIEWS.map((v) => [v, new Game(Position.start(), { rules })]));
       for (let n = 0; n < 160 && !arbiter.result; n++) {
         const moves = arbiter.legalDecisions();
-        const entry = arbiter.play(moves[Math.floor(random() * moves.length)]);
+        const entry = arbiter.play(moves[uniformInt(random, moves.length)]);
         for (const [view, game] of Object.entries(views)) {
           const code = viewCode(entry, view, parseRuleset(rules));
           const before = game.position.clone();
@@ -85,6 +78,14 @@ test('moves: random games read back exactly, in every view, padded or not', () =
       }
     }
   }
+});
+
+test('positions: a game is sent from its start, with every move', () => {
+  const game = new Game(Position.start());
+  assert.equal(positionCommand(game, { padReveals: false }), `position fen ${START_FEN}`);
+  for (const code of ['h2e2=C', 'b7b0=C:?', 'h0g2=R', 'b0b1']) game.play(code);
+  assert.equal(positionCommand(game, { padReveals: false }), `position fen ${START_FEN} moves h2e2C b7b0c h0g2R b0b1`);
+  assert.equal(positionCommand(game, { padReveals: true }), `position fen ${START_FEN} moves h2e2Cx b7b0cx h0g2Rx b0b1`);
 });
 
 test('moves: tokens that do not fit the position are refused', () => {
@@ -100,13 +101,17 @@ test('moves: tokens that do not fit the position are refused', () => {
 });
 
 test('info lines, as Pikafish, AB-JChess and jqe write them', () => {
-  assert.deepEqual(parseInfo('info depth 8 seldepth 5 multipv 1 score cp 226 nodes 3633691 nps 3285434 hashfull 897 tbhits 0 time 1106 pv c0e2 e6e5'), {
-    depth: 8, seldepth: 5, multipv: 1, score: { cp: 226 }, nodes: 3633691, nps: 3285434, hashfull: 897, tbhits: 0, time: 1106, pv: ['c0e2', 'e6e5'],
+  const pikafish = 'info depth 8 seldepth 5 multipv 1 score cp 226 nodes 3633691 nps 3285434 hashfull 897 tbhits 0 time 1106 pv c0e2 e6e5';
+  assert.deepEqual(parseInfo(pikafish), {
+    depth: 8, multipv: 1, score: { cp: 226 }, nodes: 3633691, nps: 3285434, time: 1106, pv: ['c0e2', 'e6e5'],
   });
-  assert.deepEqual(parseInfo('info depth 13 seldepth 17 multipv 1 score cp -79 upperbound nodes 1626137 nps 1622891 hashfull 216 time 1002 pv i3i4').score, { cp: -79, bound: 'upper' });
+  const bound = 'info depth 13 seldepth 17 multipv 1 score cp -79 upperbound nodes 1626137 nps 1622891 hashfull 216 time 1002 pv i3i4';
+  assert.deepEqual(parseInfo(bound), {
+    depth: 13, multipv: 1, nodes: 1626137, nps: 1622891, time: 1002, pv: ['i3i4'],
+  }, 'a bound is not a score');
   assert.deepEqual(parseInfo('info depth 30 score mate -3 nodes 5 time 1 pv a0a1').score, { mate: -3 });
-  assert.deepEqual(parseInfo('info string ISA tier x86-64-avx512icl (windows x86_64)'), { string: 'ISA tier x86-64-avx512icl (windows x86_64)' });
-  assert.deepEqual(parseInfo('info depth 9 currmove h2e2 currmovenumber 3'), { depth: 9, currmove: 'h2e2', currmovenumber: 3 });
+  assert.deepEqual(parseInfo('info string ISA tier x86-64-avx512icl'), { string: 'ISA tier x86-64-avx512icl' });
+  assert.deepEqual(parseInfo('info depth 9 currmove h2e2 currmovenumber 3'), { depth: 9 });
   assert.deepEqual(parseInfo('info depth 2 multipv 1 score cp 120 lowerbound nodes 30 time 2 pv').pv, []);
 });
 
@@ -130,34 +135,48 @@ test('options: UCI lines, JEP names and specs, and the commands that set them', 
   assert.equal(jepOptionName('Threads'), 'threads');
   assert.equal(jepOptionName('UCI_ShowWDL'), 'uci_show_wdl');
   assert.equal(jepOptionName('3Fold'), 'x_3_fold');
-  assert.deepEqual(jepOptionSpec(opts[1]), { name: 'hash_mb', kind: 'integer', default: 16, label: 'Hash', min: 1, max: 33554432 });
-  assert.deepEqual(jepOptionSpec(opts[4]), { name: 'chase_rule', kind: 'choice', default: 'default', choices: ['none', 'default', 'skyrule'], label: 'ChaseRule' });
-  assert.deepEqual(jepOptionSpec(opts[5]), { name: 'nnue_quant', kind: 'boolean', default: true, label: 'NNUEQuant' });
-  assert.deepEqual(jepOptionSpec(opts[2]), { name: 'clear_hash', kind: 'action', label: 'Clear Hash' });
+  assert.deepEqual(jepOptionSpec('hash_mb', opts[1]),
+    { name: 'hash_mb', kind: 'integer', default: 16, label: 'Hash', min: 1, max: 33554432 });
+  assert.deepEqual(jepOptionSpec('chase_rule', opts[4]),
+    { name: 'chase_rule', kind: 'choice', default: 'default', choices: ['none', 'default', 'skyrule'], label: 'ChaseRule' });
+  assert.deepEqual(jepOptionSpec('nnue_quant', opts[5]),
+    { name: 'nnue_quant', kind: 'boolean', default: true, label: 'NNUEQuant' });
+  assert.deepEqual(jepOptionSpec('clear_hash', opts[2]), { name: 'clear_hash', kind: 'action', label: 'Clear Hash' });
+  assert.equal(parseOption('option Hash'), null);
+
+  // Names stay apart, from each other and from the bridge's own; what a host has no use for is left out.
+  const named = namedOptions([...opts, ...['Clear-Hash', 'MultiPV', 'move_overhead_ms'].map((name) => ({ name, type: 'button' })),
+    { name: 'Odd', type: 'color' }], 'move_overhead_ms');
+  assert.deepEqual([...named.keys()], ['debug_log_file', 'hash_mb', 'clear_hash', 'eval_file', 'chase_rule', 'nnue_quant', 'move_overhead',
+    'clear_hash_2', 'move_overhead_ms_2']);
 
   assert.equal(setOptionCommand(opts[1], 64), 'setoption name Hash value 64');
   assert.equal(setOptionCommand(opts[1], '128'), 'setoption name Hash value 128');
-  assert.match(setOptionCommand(opts[1], 0).message, /from 1 to/);
-  assert.match(setOptionCommand(opts[1], 1.5).message, /whole number/);
+  assert.throws(() => setOptionCommand(opts[1], 0), /from 1 to/);
+  assert.throws(() => setOptionCommand(opts[1], 1.5), /whole number/);
   assert.equal(setOptionCommand(opts[2], null), 'setoption name Clear Hash');
   assert.equal(setOptionCommand(opts[3], 'C:\\nets\\it014.jqn'), 'setoption name EvalFile value C:\\nets\\it014.jqn');
   assert.equal(setOptionCommand(opts[3], ''), 'setoption name EvalFile value <empty>');
-  assert.match(setOptionCommand(opts[3], 'a\nb').message, /line break/);
+  assert.throws(() => setOptionCommand(opts[3], 'a\nb'), /line break/);
   assert.equal(setOptionCommand(opts[4], 'skyrule'), 'setoption name ChaseRule value skyrule');
-  assert.match(setOptionCommand(opts[4], 'tiantian').message, /one of/);
+  assert.throws(() => setOptionCommand(opts[4], 'tiantian'), /one of/);
   assert.equal(setOptionCommand(opts[5], false), 'setoption name NNUEQuant value false');
-  assert.match(setOptionCommand(opts[5], 'yes').message, /true or false/);
+  assert.throws(() => setOptionCommand(opts[5], 'yes'), /true or false/);
+  assert.throws(() => setOptionCommand({ name: 'Odd', type: 'color' }, 'red'), /does not know/);
 });
 
 test('go: limits, clocks less the overhead of the side to move, searchmoves', () => {
   assert.equal(goCommand({ limits: { time_ms: 1000 } }, { turn: RED, overheadMs: 30 }), 'go movetime 970');
   assert.equal(goCommand({ limits: { depth: 12, nodes: 50000 } }, { turn: RED }), 'go depth 12 nodes 50000');
-  assert.equal(goCommand({ clock: { red_ms: 60000, black_ms: 59000, red_inc_ms: 600, black_inc_ms: 600 } }, { turn: BLACK, overheadMs: 30 }),
+  const clock = { red_ms: 60000, black_ms: 59000, red_inc_ms: 600, black_inc_ms: 600 };
+  assert.equal(goCommand({ clock }, { turn: BLACK, overheadMs: 30 }),
     'go wtime 60000 btime 58970 winc 600 binc 600');
-  assert.equal(goCommand({ clock: { red_ms: 10, black_ms: 5000 } }, { turn: RED, overheadMs: 30 }), 'go wtime 1 btime 5000 winc 0 binc 0');
+  assert.equal(goCommand({ clock: { red_ms: 10, black_ms: 5000 } }, { turn: RED, overheadMs: 30 }),
+    'go wtime 1 btime 5000 winc 0 binc 0');
   assert.equal(goCommand({ infinite: true, limits: { depth: 3 } }, { turn: RED }), 'go infinite');
   assert.equal(goCommand({}, { turn: RED, overheadMs: 30 }), 'go movetime 970');
-  assert.equal(goCommand({ limits: { time_ms: 500 } }, { turn: RED, searchmoves: ['a0a1', 'e0e1'] }), 'go movetime 500 searchmoves a0a1 e0e1');
+  assert.equal(goCommand({ limits: { time_ms: 500 } }, { turn: RED, searchmoves: ['a0a1', 'e0e1'] }),
+    'go movetime 500 searchmoves a0a1 e0e1');
 });
 
 test('scores: expected scores from cp and mate scores', () => {
@@ -166,13 +185,14 @@ test('scores: expected scores from cp and mate scores', () => {
   assert.equal(evFromScore({ cp: -430 }, 430), 0.2689);
   assert.equal(evFromScore({ mate: 3 }, 430), 1);
   assert.equal(evFromScore({ mate: -2 }, 430), 0);
-  assert.equal(evFromScore(null, 430), null);
+  assert.equal(evFromScore(undefined, 430), null);
 });
 
 test('main lines: outcome codes with the likeliest reveals, up to the first illegal move', () => {
   const start = Position.start();
   assert.deepEqual(lineFromUci(['h2e2', 'h7e7', 'b2b9'], start), ['h2e2=S', 'h7e7=S', 'b2b9=S:?']);
   assert.deepEqual(lineFromUci(['h2e2R', 'h7e7'], start), ['h2e2=R', 'h7e7=S'], 'an identity the engine names is kept');
+  assert.deepEqual(lineFromUci(['h2e2x', 'h7e7Q'], start), ['h2e2=S', 'h7e7=S'], 'a letter that is none of its identities is not');
   assert.deepEqual(lineFromUci(['h2e2', 'e2e9'], start), ['h2e2=S'], 'a line stops at a move that is not legal');
   assert.deepEqual(lineFromUci([], start), []);
 });

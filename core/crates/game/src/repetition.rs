@@ -34,9 +34,9 @@ impl MoveKind {
 /// What the repetition rules make of a span (rules 9.6 and 9.7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Verdict {
-    /// Both sides commit the same offence, or neither commits one: the game is drawn.
+    /// Both sides commit the same offense, or neither commits one: the game is drawn.
     Draw,
-    /// The side commits the more serious offence, [`Reason::PerpetualJiang`] or
+    /// The side commits the more serious offense, [`Reason::PerpetualJiang`] or
     /// [`Reason::PerpetualChase`], and has to change its move.
     Offender(Side, Reason),
 }
@@ -65,7 +65,7 @@ pub fn repetition_result(board: &Board, stretch: &[Undo]) -> Option<GameResult> 
     (repetition(board, stretch)? == Verdict::Draw).then(|| GameResult::draw(Reason::Repetition))
 }
 
-/// The offence for which rule 9.8 forbids the legal move `mv`, if it does: when the position
+/// The offense for which rule 9.8 forbids the legal move `mv`, if it does: when the position
 /// after it would repeat with the mover as the offender.
 pub fn forbidden(board: &Board, stretch: &[Undo], mv: Move) -> Option<Reason> {
     // Captures and moves of dark pieces end the reversible stretch, and two full cycles take at
@@ -82,12 +82,12 @@ pub fn forbidden(board: &Board, stretch: &[Undo], mv: Move) -> Option<Reason> {
     let mut span = stretch.to_vec();
     span.push(undo);
     match repetition(&after, &span)? {
-        Verdict::Offender(side, offence) if side == board.turn() => Some(offence),
+        Verdict::Offender(side, offense) if side == board.turn() => Some(offense),
         _ => None,
     }
 }
 
-/// The legal moves that rule 9.8 forbids, with their offences.
+/// The legal moves that rule 9.8 forbids, with their offenses.
 pub fn forbidden_moves(board: &Board, stretch: &[Undo]) -> Vec<(Move, Reason)> {
     if stretch.len() < 7 {
         return Vec::new();
@@ -96,7 +96,7 @@ pub fn forbidden_moves(board: &Board, stretch: &[Undo]) -> Vec<(Move, Reason)> {
     moves.iter().filter_map(|&mv| Some((mv, forbidden(board, stretch, mv)?))).collect()
 }
 
-/// If the side to move has legal moves but rule 9.8 forbids every one, the offence it loses by
+/// If the side to move has legal moves but rule 9.8 forbids every one, the offense it loses by
 /// (rule 9.9): perpetual jiang if one of them would be one.
 pub fn cannot_change(board: &Board, stretch: &[Undo]) -> Option<Reason> {
     if stretch.len() < 7 {
@@ -156,11 +156,11 @@ pub fn span_verdict(board: &Board, span: &[Undo]) -> Verdict {
         }
         after = before;
     }
-    let offence = |level| if level == 2 { Reason::PerpetualJiang } else { Reason::PerpetualChase };
+    let offense = |level| if level == 2 { Reason::PerpetualJiang } else { Reason::PerpetualChase };
     match level[0].cmp(&level[1]) {
         Ordering::Equal => Verdict::Draw,
-        Ordering::Greater => Verdict::Offender(Side::ALL[0], offence(level[0])),
-        Ordering::Less => Verdict::Offender(Side::ALL[1], offence(level[1])),
+        Ordering::Greater => Verdict::Offender(Side::ALL[0], offense(level[0])),
+        Ordering::Less => Verdict::Offender(Side::ALL[1], offense(level[1])),
     }
 }
 

@@ -21,6 +21,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # What is in core/. The engine's crates have a workflow of their own.
+  CRATES: -p jieqi-board -p jieqi-game -p jieqi-shuffle -p jieqi-record -p jieqi-core
+
 jobs:
   test:
     runs-on: ${{ matrix.os }}
@@ -31,7 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: rustup update stable --no-self-update
-      - run: cargo test --workspace --all-features --locked
+      - run: cargo test ${{ env.CRATES }} --all-features --locked
 
   # Without the instructions of the build machine, AVX-512 among them.
   portable:
@@ -41,7 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: rustup update stable --no-self-update
-      - run: cargo test --workspace --all-features --locked
+      - run: cargo test ${{ env.CRATES }} --all-features --locked
 
   # Every feature on its own, and the oldest Rust that is supported.
   features:

@@ -9,74 +9,98 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use jieqi_core::{MoveCode, Outcome, Position, Side, View};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
+use crate::NETWORK_ENV;
 use crate::cli::{option, parse};
-use crate::rng::Rng;
 use crate::table::{MatchResult, Table};
-use crate::{NETWORK_ENV, lock};
+use crate::threads::run_jobs;
 
 /// How to start one engine and what to tell it.
-#[derive(Clone, Debug)]
-pub struct EngineSpec {
+#[derive(Debug)]
+struct EngineSpec {
     /// A name for reports.
-    pub name: String,
-    /// The program and its arguments.
-    pub command: Vec<String>,
-    /// Extra environment variables.
-    pub env: Vec<(String, String)>,
+    name: String,
+    program: String,
+    args: Vec<String>,
+    /// Its network, which it is told through [`NETWORK_ENV`].
+    net: Option<String>,
     /// Options to set after `hello`.
-    pub options: Vec<(String, Value)>,
+    options: Vec<(String, Value)>,
     /// The `limits` member of every `go`.
-    pub limits: Value,
+    limits: Value,
 }
 
+/// A match between engine A and engine B.
+struct Arena {
+    engines: [EngineSpec; 2],
+    /// Layouts, each played twice with the colors reversed.
+    pairs: u64,
+    /// Games played at once.
+    threads: usize,
+    /// Layouts come from this seed and the pair's number.
+    seed: String,
+    /// Games longer than this are draws.
+    max_plies: u32,
+    /// An engine that takes longer over a move forfeits.
+    timeout: Duration,
+}
+
+/// An engine that runs, and the messages it has sent.
 struct Process {
     child: Child,
     stdin: ChildStdin,
-    lines: Receiver<Value>,
+    messages: Receiver<Value>,
 }
 
 impl Process {
+    /// Starts an engine and sets its options.
     fn start(spec: &EngineSpec) -> Result<Process, String> {
-        let (program, args) = spec.command.split_first().ok_or("an empty engine command")?;
-        let mut command = Command::new(program);
-        command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        for (k, v) in &spec.env {
-            command.env(k, v);
+        let mut command = Command::new(&spec.program);
+        command.args(&spec.args);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        if let Some(net) = &spec.net {
+            command.env(NETWORK_ENV, net);
         }
-        let mut child = command.spawn().map_err(|e| format!("{program}: {e}"))?;
-        let stdin = child.stdin.take().ok_or("no stdin")?;
-        let stdout = child.stdout.take().ok_or("no stdout")?;
-        let (sender, lines) = channel();
+        let mut child = command.spawn().map_err(|e| format!("{}: {e}", spec.program))?;
+        let stdin = child.stdin.take().expect("a pipe");
+        let stdout = child.stdout.take().expect("a pipe");
+        let (sender, messages) = channel();
         std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                if let Ok(value) = serde_json::from_str::<Value>(&line)
-                    && sender.send(value).is_err()
-                {
-                    break;
-                }
-            }
+            BufReader::new(stdout)
+                .lines()
+                .map_while(Result::ok)
+                .filter_map(|line| serde_json::from_str(&line).ok())
+                .try_for_each(|message| sender.send(message))
         });
-        Ok(Process { child, stdin, lines })
+        let mut process = Process { child, stdin, messages };
+        let host = json!({ "name": "jieqi-engine-kit arena" });
+        process.send(&json!({ "type": "hello", "protocol": "jep", "host": host }));
+        process
+            .expect(Duration::from_secs(30), |message| message["type"] == "hello")
+            .ok_or_else(|| format!("{} did not say hello", spec.name))?;
+        for (name, value) in &spec.options {
+            process.send(&json!({ "type": "option", "name": name, "value": value }));
+        }
+        Ok(process)
     }
 
-    fn send(&mut self, message: &Value) -> bool {
-        writeln!(self.stdin, "{message}").is_ok() && self.stdin.flush().is_ok()
+    /// Sends a message. An engine that no longer reads is found out when it does not answer.
+    fn send(&mut self, message: &Value) {
+        let _ = writeln!(self.stdin, "{message}");
+        let _ = self.stdin.flush();
     }
 
-    fn expect(&self, test: impl Fn(&Value) -> bool, timeout: Duration) -> Option<Value> {
+    /// The next message for which `test` holds, unless it takes longer than `timeout`.
+    fn expect(&self, timeout: Duration, test: impl Fn(&Value) -> bool) -> Option<Value> {
         let deadline = Instant::now() + timeout;
         loop {
             let left = deadline.checked_duration_since(Instant::now())?;
-            let message = self.lines.recv_timeout(left).ok()?;
+            let message = self.messages.recv_timeout(left).ok()?;
             if test(&message) {
                 return Some(message);
             }
@@ -86,7 +110,7 @@ impl Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
-        let _ = self.send(&json!({"type": "quit"}));
+        self.send(&json!({ "type": "quit" }));
         let deadline = Instant::now() + Duration::from_millis(500);
         while Instant::now() < deadline {
             if let Ok(Some(_)) = self.child.try_wait() {
@@ -95,117 +119,68 @@ impl Drop for Process {
             std::thread::sleep(Duration::from_millis(10));
         }
         let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
-/// Plays one game; returns the outcome, or an error if an engine could not even start.
-fn play(
-    red: &EngineSpec,
-    black: &EngineSpec,
-    seed: &str,
-    max_plies: u32,
-    move_timeout: Duration,
-) -> Result<Outcome, String> {
-    let specs = [red, black];
-    let start = Position::start().to_string();
-    let mut engines = Vec::new();
-    for (side, spec) in Side::ALL.into_iter().zip(specs) {
-        let mut p = Process::start(spec)?;
-        p.send(
-            &json!({"type": "hello", "protocol": "jep", "host": {"name": "jieqi-engine-kit arena"}}),
-        );
-        p.expect(|m| m["type"] == "hello", Duration::from_secs(30))
-            .ok_or_else(|| format!("{} did not say hello", spec.name))?;
-        for (name, value) in &spec.options {
-            p.send(&json!({"type": "option", "name": name, "value": value}));
+impl Arena {
+    /// Plays every layout twice, A as Red and as Black, and returns the result from A's side.
+    fn run(&self) -> Result<MatchResult, String> {
+        // Fail early if an engine cannot start at all.
+        for spec in &self.engines {
+            Process::start(spec)?;
         }
-        p.send(&json!({"type": "newgame", "rules": "jieqi", "side": side.name()}));
-        p.send(&json!({"type": "position", "view": side.name(), "start": start, "moves": []}));
-        engines.push(p);
+        let pairs = run_jobs(
+            self.pairs,
+            self.threads,
+            |_| (),
+            |(), pair| {
+                let seed = format!("{}-{pair}", self.seed);
+                let [a, b] = &self.engines;
+                Ok::<_, String>([self.play([a, b], &seed)?, self.play([b, a], &seed)?])
+            },
+        )?;
+        let mut result = MatchResult::default();
+        pairs.into_iter().for_each(|outcomes| result.add_pair(outcomes));
+        Ok(result)
     }
-    let mut rng = Rng::new(0);
-    let mut table = Table::new(&mut rng, Some(seed));
-    let mut ply = 0u32;
-    while table.arbiter.result().is_none() && ply < max_plies {
-        let us = table.arbiter.turn();
-        let i = us.index();
-        let id = format!("m{ply}");
-        engines[i].send(&json!({"type": "go", "id": id, "limits": specs[i].limits}));
-        let answer = engines[i].expect(
-            |m| (m["type"] == "move" || m["type"] == "resign") && m["id"] == id.as_str(),
-            move_timeout,
-        );
-        let decision = answer
-            .as_ref()
-            .filter(|m| m["type"] == "move")
-            .and_then(|m| m["move"].as_str())
-            .and_then(|text| text.parse::<MoveCode>().ok())
-            .filter(|code| table.arbiter.legal_moves().contains(&code.mv));
-        let Some(code) = decision else {
-            // Resigning, an illegal move (one the repetition rules forbid among them), silence
-            // or a crash all lose.
-            return Ok(Outcome::win(us.opponent()));
-        };
-        table.play(code.mv);
-        let played = *table.arbiter.moves().last().expect("a move");
-        for side in Side::ALL {
-            let code = played.code_for(View::of(side), table.arbiter.rules());
-            engines[side.index()].send(&json!({"type": "play", "move": code.to_string()}));
-        }
-        ply += 1;
-    }
-    Ok(table.outcome())
-}
 
-/// Plays `pairs` layouts twice each, A as Red and as Black, on `threads` games at a time, and
-/// returns the result from A's side.
-pub fn run(
-    a: &EngineSpec,
-    b: &EngineSpec,
-    pairs: u64,
-    threads: usize,
-    seed: &str,
-    max_plies: u32,
-    move_timeout: Duration,
-) -> Result<MatchResult, String> {
-    // Fail early if an engine cannot start at all.
-    for spec in [a, b] {
-        let mut p = Process::start(spec)?;
-        p.send(&json!({"type": "hello", "protocol": "jep"}));
-        p.expect(|m| m["type"] == "hello", Duration::from_secs(30))
-            .ok_or_else(|| format!("{} did not say hello", spec.name))?;
-    }
-    let next = AtomicU64::new(0);
-    let result = Mutex::new(MatchResult::default());
-    let failure = Mutex::new(None);
-    std::thread::scope(|scope| {
-        for _ in 0..threads.max(1) {
-            scope.spawn(|| {
-                loop {
-                    let pair = next.fetch_add(1, Ordering::Relaxed);
-                    if pair >= pairs {
-                        break;
-                    }
-                    let layout = format!("{seed}-{pair}");
-                    let mut outcomes = [Outcome::Draw; 2];
-                    for (a_side, outcome) in Side::ALL.into_iter().zip(&mut outcomes) {
-                        let (red, black) = if a_side == Side::Red { (a, b) } else { (b, a) };
-                        match play(red, black, &layout, max_plies, move_timeout) {
-                            Ok(played) => *outcome = played,
-                            Err(error) => {
-                                *lock(&failure) = Some(error);
-                                return;
-                            }
-                        }
-                    }
-                    lock(&result).add_pair(outcomes);
-                }
+    /// Plays one game, Red's engine first; an error if one of them could not even start.
+    fn play(&self, specs: [&EngineSpec; 2], seed: &str) -> Result<Outcome, String> {
+        let mut engines = [Process::start(specs[0])?, Process::start(specs[1])?];
+        let start = Position::start().to_string();
+        for (side, engine) in Side::ALL.into_iter().zip(&mut engines) {
+            let side = side.name();
+            engine.send(&json!({ "type": "newgame", "rules": "jieqi", "side": side }));
+            engine.send(&json!({ "type": "position", "view": side, "start": start, "moves": [] }));
+        }
+        let mut table = Table::seeded(seed);
+        for ply in 0..self.max_plies {
+            if table.arbiter.result().is_some() {
+                break;
+            }
+            let us = table.arbiter.turn();
+            let engine = &mut engines[us.index()];
+            let id = format!("m{ply}");
+            engine.send(&json!({ "type": "go", "id": id, "limits": specs[us.index()].limits }));
+            let answer = engine.expect(self.timeout, |message| {
+                (message["type"] == "move" || message["type"] == "resign") && message["id"] == id
             });
+            let chosen = answer
+                .and_then(|message| message["move"].as_str()?.parse::<MoveCode>().ok())
+                .filter(|code| table.arbiter.legal_moves().contains(&code.mv));
+            let Some(code) = chosen else {
+                // Resigning, an illegal move (one the repetition rules forbid among them), silence
+                // or a crash all lose.
+                return Ok(Outcome::win(us.opponent()));
+            };
+            let played = table.play(code.mv);
+            for (side, engine) in Side::ALL.into_iter().zip(&mut engines) {
+                let code = played.code_for(View::of(side), table.arbiter.rules());
+                engine.send(&json!({ "type": "play", "move": code.to_string() }));
+            }
         }
-    });
-    match failure.into_inner().unwrap_or_else(|e| e.into_inner()) {
-        Some(error) => Err(error),
-        None => Ok(result.into_inner().unwrap_or_else(|e| e.into_inner())),
+        Ok(table.outcome())
     }
 }
 
@@ -219,37 +194,44 @@ pub fn command(
     check_net: impl Fn(&str) -> Result<(), String>,
 ) -> Result<(), String> {
     let spec = |side: &str| -> Result<EngineSpec, String> {
+        let own = |name: &str| option(args, &format!("--{name}-{side}"));
         let command = option(args, &format!("--{side}"))
             .ok_or_else(|| format!("arena needs --{side} CMD"))?;
-        let mut words = split_command(command);
-        if words.first().map(String::as_str) == Some("self") {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            words[0] = exe.to_string_lossy().into_owned();
+        let mut words = split_command(command).into_iter();
+        let mut program = words.next().ok_or_else(|| format!("--{side} names no program"))?;
+        if program == "self" {
+            let own = std::env::current_exe().map_err(|e| e.to_string())?;
+            program = own.to_string_lossy().into_owned();
         }
-        let mut env = Vec::new();
-        if let Some(net) = option(args, &format!("--net-{side}")) {
-            check_net(net).map_err(|e| format!("{net}: {e}"))?;
-            env.push((NETWORK_ENV.to_string(), net.to_string()));
+        let net = own("net");
+        if let Some(net) = net {
+            check_net(net)?;
         }
-        let mut options = Vec::new();
-        for pair in option(args, &format!("--options-{side}")).unwrap_or("").split(',') {
-            if let Some((name, value)) = pair.split_once('=') {
-                options.push((name.to_string(), option_value(value)));
-            }
-        }
-        let limits =
-            parse_limits(option(args, &format!("--limits-{side}")).unwrap_or("nodes=5000"))?;
-        let name = option(args, &format!("--name-{side}")).unwrap_or(command).to_string();
-        Ok(EngineSpec { name, command: words, env, options, limits })
+        let options = own("options").unwrap_or_default().split(',');
+        let options = options.filter_map(|pair| {
+            let (name, value) = pair.split_once('=')?;
+            Some((name.to_string(), option_value(value)))
+        });
+        Ok(EngineSpec {
+            name: own("name").unwrap_or(command).to_string(),
+            program,
+            args: words.collect(),
+            net: net.map(String::from),
+            options: options.collect(),
+            limits: parse_limits(own("limits").unwrap_or("nodes=5000"))?,
+        })
     };
-    let (a, b) = (spec("a")?, spec("b")?);
-    let games: u64 = parse(args, "--games", 100)?;
-    let threads: usize = parse(args, "--threads", 4)?;
-    let max_plies: u32 = parse(args, "--max-plies", 600)?;
-    let timeout = Duration::from_millis(parse(args, "--timeout-ms", 60_000)?);
-    let seed = option(args, "--seed").unwrap_or("arena");
+    let arena = Arena {
+        engines: [spec("a")?, spec("b")?],
+        pairs: parse(args, "--games", 100u64)?.div_ceil(2),
+        threads: parse(args, "--threads", 4)?,
+        seed: option(args, "--seed").unwrap_or("arena").to_string(),
+        max_plies: parse(args, "--max-plies", 600)?,
+        timeout: Duration::from_millis(parse(args, "--timeout-ms", 60_000)?),
+    };
     let start = Instant::now();
-    let result = run(&a, &b, games.div_ceil(2), threads, seed, max_plies, timeout)?;
+    let result = arena.run()?;
+    let [a, b] = &arena.engines;
     println!("{}", result.summary(&a.name, &b.name, start.elapsed().as_secs_f64()));
     Ok(())
 }
@@ -258,56 +240,48 @@ pub fn command(
 /// text.
 fn option_value(text: &str) -> Value {
     if let Ok(n) = text.parse::<i64>() {
-        Value::from(n)
+        json!(n)
     } else if let Ok(x) = text.parse::<f64>() {
-        Value::from(x)
+        json!(x)
     } else if let Ok(b) = text.parse::<bool>() {
-        Value::from(b)
+        json!(b)
     } else {
-        Value::from(text)
+        json!(text)
     }
 }
 
 /// Splits a command line into words, honoring double quotes.
-pub fn split_command(text: &str) -> Vec<String> {
+fn split_command(text: &str) -> Vec<String> {
     let mut words = Vec::new();
-    let mut word = String::new();
+    // `None` between words.
+    let mut word: Option<String> = None;
     let mut quoted = false;
-    let mut any = false;
     for c in text.chars() {
         match c {
             '"' => {
                 quoted = !quoted;
-                any = true;
+                word.get_or_insert_default();
             }
-            c if c.is_whitespace() && !quoted => {
-                if any || !word.is_empty() {
-                    words.push(std::mem::take(&mut word));
-                }
-                any = false;
-            }
-            c => word.push(c),
+            c if c.is_whitespace() && !quoted => words.extend(word.take()),
+            c => word.get_or_insert_default().push(c),
         }
     }
-    if any || !word.is_empty() {
-        words.push(word);
-    }
+    words.extend(word);
     words
 }
 
-/// Reads `nodes=5000`, `depth=2` or `time=100` into the `limits` of a `go`.
-pub fn parse_limits(text: &str) -> Result<Value, String> {
-    let mut limits = serde_json::Map::new();
-    for part in text.split(',').filter(|p| !p.is_empty()) {
-        let (key, value) = part.split_once('=').ok_or_else(|| format!("bad limit \"{part}\""))?;
-        let value: u64 = value.parse().map_err(|_| format!("bad limit \"{part}\""))?;
-        let key = match key {
-            "nodes" => "nodes",
-            "depth" => "depth",
-            "time" | "time_ms" => "time_ms",
+/// Reads `nodes=5000`, `depth=2` or `time=100`, or several of them, into the `limits` of a `go`.
+fn parse_limits(text: &str) -> Result<Value, String> {
+    let mut limits = Map::new();
+    for part in text.split(',').filter(|part| !part.is_empty()) {
+        let bad = || format!("bad limit \"{part}\"");
+        let (name, value) = part.split_once('=').ok_or_else(bad)?;
+        let name = match name {
+            "nodes" | "depth" | "time_ms" => name,
+            "time" => "time_ms",
             other => return Err(format!("unknown limit \"{other}\"")),
         };
-        limits.insert(key.to_string(), json!(value));
+        limits.insert(name.to_string(), json!(value.parse::<u64>().map_err(|_| bad())?));
     }
     Ok(Value::Object(limits))
 }
@@ -318,20 +292,39 @@ mod tests {
 
     #[test]
     fn option_values_keep_their_kind() {
-        assert_eq!(option_value("64"), Value::from(64));
-        assert_eq!(option_value("1.36"), Value::from(1.36));
-        assert_eq!(option_value("true"), Value::from(true));
-        assert_eq!(option_value("auto"), Value::from("auto"));
+        assert_eq!(option_value("64"), json!(64));
+        assert_eq!(option_value("1.36"), json!(1.36));
+        assert_eq!(option_value("true"), json!(true));
+        assert_eq!(option_value("auto"), json!("auto"));
     }
 
     #[test]
     fn commands_split_like_a_shell() {
-        assert_eq!(
-            split_command(r#"node "my dir/baseline.js" --x"#),
-            ["node", "my dir/baseline.js", "--x"]
-        );
-        assert_eq!(split_command("engine"), ["engine"]);
-        assert_eq!(parse_limits("nodes=5000,depth=3").unwrap(), json!({"nodes": 5000, "depth": 3}));
-        assert!(parse_limits("speed=3").is_err());
+        for (command, words) in [
+            (r#"node "my dir/baseline.js"  --x"#, &["node", "my dir/baseline.js", "--x"][..]),
+            ("engine", &["engine"]),
+            (r#" engine --name "" "#, &["engine", "--name", ""]),
+            (r#"C:\my" "engine.exe"#, &[r"C:\my engine.exe"]),
+            ("", &[]),
+        ] {
+            assert_eq!(split_command(command), words, "{command}");
+        }
+    }
+
+    #[test]
+    fn limits_are_read() {
+        assert_eq!(parse_limits("nodes=5000,depth=3"), Ok(json!({ "nodes": 5000, "depth": 3 })));
+        assert_eq!(parse_limits("time=100"), Ok(json!({ "time_ms": 100 })));
+        for bad in ["speed=3", "nodes", "nodes=many"] {
+            assert!(parse_limits(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_ends_the_match() {
+        let args = ["--a", "no such program", "--b", "self"].map(String::from);
+        let error = command(&args, |_| Ok(())).unwrap_err();
+        assert!(error.starts_with("no: "), "{error}");
+        assert!(command(&args[..2], |_| Ok(())).unwrap_err().contains("--b"));
     }
 }

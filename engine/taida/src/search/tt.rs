@@ -8,10 +8,7 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
 
 use jieqi_core::Move;
 
-use crate::score::{NONE, Score, from_tt};
-
-/// The evaluation stored with a result that has none, as for a position under jiang.
-pub const NO_EVAL: Score = NONE;
+use crate::score::{Score, from_tt};
 
 /// What a stored score says about the true one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +43,7 @@ pub struct TtEntry {
     pub mv: Option<Move>,
     /// The score, counted from the node for proven results.
     pub score: Score,
-    /// The static evaluation, or [`NO_EVAL`].
+    /// The static evaluation, `NONE` under jiang, where there is none.
     pub eval: Score,
     /// The depth the score was searched to.
     pub depth: i32,
@@ -95,11 +92,19 @@ struct Cluster([Slot; 4]);
 /// The table.
 pub struct TranspositionTable {
     clusters: Vec<Cluster>,
+    /// The number of the search.
     generation: AtomicU8,
 }
 
+/// Added to the depths in slots, which are not negative.
 const DEPTH_OFFSET: i32 = 8;
 
+/// Slots have the numbers of their searches modulo this.
+const GENERATIONS: u8 = 64;
+
+/// The data of a slot, from the lowest bit up: 16 bits each of the move, the score and the
+/// evaluation, 8 of the depth, 2 of the bound and 6 of the generation. It is never 0, which marks
+/// an empty slot.
 fn pack(
     mv: Option<Move>,
     score: Score,
@@ -112,7 +117,7 @@ fn pack(
     let score = score.clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16 as u64;
     let eval = eval.clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16 as u64;
     let depth = (depth + DEPTH_OFFSET).clamp(1, 255) as u64;
-    let flags = (bound as u64) | u64::from(generation & 0x3F) << 2;
+    let flags = (bound as u64) | u64::from(generation) << 2;
     mv | score << 16 | eval << 32 | depth << 48 | flags << 56
 }
 
@@ -206,35 +211,33 @@ impl TranspositionTable {
         depth: i32,
         bound: Bound,
     ) {
-        let generation = self.generation.load(Relaxed) & 0x3F;
+        let generation = self.generation.load(Relaxed) % GENERATIONS;
         let cluster = self.cluster(key);
+        // Where the position is already, else an empty slot, else the one of the least worth: of a
+        // shallow search or an old one.
         let mut target = &cluster.0[0];
-        let mut worst = i32::MAX;
+        let mut least = i32::MAX;
+        let mut mv = mv;
         for slot in &cluster.0 {
             let data = slot.data.load(Relaxed);
-            if data == 0 || slot.check.load(Relaxed) ^ data == key {
+            if data == 0 {
                 target = slot;
-                if data != 0 {
-                    let old = unpack(data);
-                    // Keep a deeper result for the same position unless this one is exact.
-                    if bound != Bound::Exact
-                        && old.depth > depth + 3
-                        && old_generation(data) == generation
-                    {
-                        return;
-                    }
-                    let mv = mv.or(old.mv);
-                    let data = pack(mv, score, eval, depth, bound, generation);
-                    slot.data.store(data, Relaxed);
-                    slot.check.store(key ^ data, Relaxed);
-                    return;
-                }
                 break;
             }
-            let age = i32::from(generation.wrapping_sub(old_generation(data)) & 0x3F);
-            let value = unpack(data).depth - 8 * age;
-            if value < worst {
-                worst = value;
+            let (old, old_generation) = (unpack(data), (data >> 58) as u8);
+            if slot.check.load(Relaxed) ^ data == key {
+                // A deeper result of the same search stays, unless this one is exact.
+                if bound != Bound::Exact && old.depth > depth + 3 && old_generation == generation {
+                    return;
+                }
+                mv = mv.or(old.mv);
+                target = slot;
+                break;
+            }
+            let age = i32::from(generation.wrapping_sub(old_generation) % GENERATIONS);
+            let worth = old.depth - 8 * age;
+            if worth < least {
+                least = worth;
                 target = slot;
             }
         }
@@ -242,32 +245,12 @@ impl TranspositionTable {
         target.data.store(data, Relaxed);
         target.check.store(key ^ data, Relaxed);
     }
-
-    /// Per mille of the slots that hold an entry of the current search, from a sample.
-    pub fn hashfull(&self) -> u32 {
-        let generation = self.generation.load(Relaxed) & 0x3F;
-        let sample = self.clusters.len().min(1000);
-        let mut used = 0;
-        for cluster in &self.clusters[..sample] {
-            for slot in &cluster.0 {
-                let data = slot.data.load(Relaxed);
-                if data != 0 && old_generation(data) == generation {
-                    used += 1;
-                }
-            }
-        }
-        (used * 1000 / (sample * 4).max(1)) as u32
-    }
-}
-
-#[inline(always)]
-fn old_generation(data: u64) -> u8 {
-    ((data >> 58) & 0x3F) as u8
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::score::NONE;
 
     #[test]
     fn entries_round_trip() {
@@ -277,8 +260,8 @@ mod tests {
         let e = tt.probe(42).unwrap();
         assert_eq!((e.mv, e.score, e.eval, e.depth, e.bound), (mv, -1234, 77, 9, Bound::Lower));
         assert!(tt.probe(43).is_none());
-        tt.store(42, None, 5, NO_EVAL, -1, Bound::Exact);
+        tt.store(42, None, 5, NONE, -1, Bound::Exact);
         let e = tt.probe(42).unwrap();
-        assert_eq!((e.mv, e.score, e.eval, e.depth), (mv, 5, NO_EVAL, -1));
+        assert_eq!((e.mv, e.score, e.eval, e.depth), (mv, 5, NONE, -1));
     }
 }

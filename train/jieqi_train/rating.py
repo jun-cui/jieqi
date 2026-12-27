@@ -9,22 +9,24 @@ import numpy as np
 K = math.log(10) / 400
 
 
-def fit(matches, anchor: str, ridge: float = 1e-6):
+def fit(matches: list[dict], anchor: str, ridge: float = 1e-6) -> dict[str, tuple[float, float]]:
     """Ratings and standard errors of every player in `matches`, a list of dicts with keys `a`,
-    `b`, `wins`, `draws`, `losses` (from `a`'s side). `anchor` is fixed at 0."""
+    `b`, `wins`, `draws`, `losses` (from `a`'s side). `anchor` is fixed at 0. The `ridge`, next to
+    nothing, keeps the ratings of players that no match connects to it where they are."""
     players = sorted({m["a"] for m in matches} | {m["b"] for m in matches} | {anchor})
+    if players == [anchor]:
+        return {anchor: (0.0, 0.0)}
     index = {p: i for i, p in enumerate(players)}
     n = len(players)
     r = np.zeros(n)
     free = [i for i in range(n) if players[i] != anchor]
+    # Newton's method on the log-likelihood, which has one maximum.
     for _ in range(100):
         grad = np.zeros(n)
         hess = np.zeros((n, n))
         for m in matches:
             i, j = index[m["a"]], index[m["b"]]
             games = m["wins"] + m["draws"] + m["losses"]
-            if games == 0:
-                continue
             score = m["wins"] + 0.5 * m["draws"]
             p = 1.0 / (1.0 + math.exp(-K * (r[i] - r[j])))
             g = K * (score - games * p)
@@ -35,22 +37,13 @@ def fit(matches, anchor: str, ridge: float = 1e-6):
             hess[j, j] -= h
             hess[i, j] += h
             hess[j, i] += h
-        hf = hess[np.ix_(free, free)] - ridge * np.eye(len(free))
-        gf = grad[free]
-        try:
-            step = np.linalg.solve(hf, -gf)
-        except np.linalg.LinAlgError:
-            break
-        step = np.clip(step, -400, 400)
+        curvature = ridge * np.eye(len(free)) - hess[np.ix_(free, free)]
+        step = np.clip(np.linalg.solve(curvature, grad[free]), -400, 400)
         r[free] += step
         if np.max(np.abs(step)) < 1e-6:
             break
     errors = np.zeros(n)
-    try:
-        cov = np.linalg.inv(-(hess[np.ix_(free, free)] - ridge * np.eye(len(free))))
-        errors[free] = np.sqrt(np.clip(np.diag(cov), 0, None))
-    except np.linalg.LinAlgError:
-        errors[free] = float("nan")
+    errors[free] = np.sqrt(np.diag(np.linalg.inv(curvature)))
     return {p: (float(r[index[p]]), float(errors[index[p]])) for p in players}
 
 
