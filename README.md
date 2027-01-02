@@ -8,7 +8,7 @@
 
 [![Tests](https://github.com/jun-cui/makojie/actions/workflows/makojie-ab.yml/badge.svg)](https://github.com/jun-cui/makojie/actions/workflows/makojie-ab.yml)
 [![Release](https://img.shields.io/github/v/release/jun-cui/makojie)](https://github.com/jun-cui/makojie/releases)
-[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![License](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 
 </div>
 
@@ -77,4 +77,4 @@ Corrections and ideas are welcome: see [CONTRIBUTING](CONTRIBUTING.md).
 
 ## License
 
-[MIT](LICENSE)
+Copyright © 2026 Makojie contributors. Makojie is free software under the [GNU Affero General Public License, version 3](LICENSE). If you share it, or run a changed version as an online service, you must offer its users the source under the same license.

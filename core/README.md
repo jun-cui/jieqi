@@ -133,4 +133,4 @@ See [CONTRIBUTING.md](../CONTRIBUTING.md). Run `cargo bench` before and after a 
 
 ## License
 
-MIT, see [LICENSE](../LICENSE).
+GNU Affero General Public License, version 3: see [LICENSE](../LICENSE).
