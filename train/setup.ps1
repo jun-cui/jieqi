@@ -52,11 +52,11 @@ Step "installing PyTorch"
 & $py -m pip install -r (Join-Path $train "requirements.txt")
 Step "installing NumPy"
 
-Write-Host "Building Taida and its training library"
+Write-Host "Building Makojie AB and its training library"
 Push-Location $repo
-# With these, train.cmd builds Taida with a profile of its own search, which makes it faster.
+# With these, train.cmd builds Makojie AB with a profile of its own search, which makes it faster.
 cmd /c "rustup component add llvm-tools 2>&1"
-cmd /c "cargo build --release -p taida -p taida-loader 2>&1"
+cmd /c "cargo build --release -p makojie-ab -p makojie-ab-loader 2>&1"
 Pop-Location
 Step "building with cargo (is Rust installed?)"
 

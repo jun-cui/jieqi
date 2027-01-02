@@ -1,5 +1,5 @@
 //! The rules of Jieqi (揭棋), as defined by
-//! [jieqi-standard](https://github.com/jun-cui/jieqi/tree/main/standard), on bitboards.
+//! [jieqi-standard](https://github.com/jun-cui/jieqi-apps/tree/main/standard), on bitboards.
 //!
 //! This crate gathers four smaller ones, which can also be used on their own:
 //!

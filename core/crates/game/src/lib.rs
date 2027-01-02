@@ -1,5 +1,5 @@
 //! Jieqi (揭棋) positions, moves and games, as defined by
-//! [jieqi-standard](https://github.com/jun-cui/jieqi/tree/main/standard).
+//! [jieqi-standard](https://github.com/jun-cui/jieqi-apps/tree/main/standard).
 //!
 //! * [`Position`] is a board with what its holder knows about the hidden pieces, the
 //!   [`Pool`]s. It reads and writes position strings (JPS, spec 3).

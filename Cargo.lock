@@ -168,6 +168,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "makojie-ab"
+version = "1.0.0"
+dependencies = [
+ "jieqi-core",
+ "jieqi-engine-kit",
+ "serde_json",
+]
+
+[[package]]
+name = "makojie-ab-loader"
+version = "0.1.0"
+dependencies = [
+ "jieqi-core",
+ "jieqi-engine-kit",
+ "makojie-ab",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -266,24 +284,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
-]
-
-[[package]]
-name = "taida"
-version = "0.2.0"
-dependencies = [
- "jieqi-core",
- "jieqi-engine-kit",
- "serde_json",
-]
-
-[[package]]
-name = "taida-loader"
-version = "0.1.0"
-dependencies = [
- "jieqi-core",
- "jieqi-engine-kit",
- "taida",
 ]
 
 [[package]]

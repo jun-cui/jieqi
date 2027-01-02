@@ -1,5 +1,5 @@
 //! Jieqi (揭棋) game records, JGR, as defined by
-//! [jieqi-standard](https://github.com/jun-cui/jieqi/tree/main/standard) (spec 5).
+//! [jieqi-standard](https://github.com/jun-cui/jieqi-apps/tree/main/standard) (spec 5).
 //!
 //! A [`Record`] is read from text with [`str::parse`], checked and replayed with
 //! [`Record::replay`], made narrower with [`Record::redacted`] and written with

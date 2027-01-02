@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 316" width="880" height="316" font-family="system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif" role="img" aria-label="Elo difference: +21 against AB-JChess 20261215, +133 against jqe (it014), +413 against pikajieqi-enhanced, +449 against PikaJieQi (Mistboard), +456 against Pikafish jieqi_old"><title>Makojie AB against other Jieqi engines</title>
+<text x="20.0" y="20.0" font-size="15" font-weight="600" text-anchor="start" fill="#1f2328">Makojie AB against other Jieqi engines</text>
+<text x="20.0" y="38.0" font-size="12.5" font-weight="400" text-anchor="start" fill="#59636e">Elo difference, with its 95% interval · 100 ms a move, one thread each</text>
+<line x1="190.0" x2="190.0" y1="54" y2="272" stroke="#e4e7ea"/>
+<text x="190.0" y="290.0" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">0 = equal</text>
+<line x1="293.3" x2="293.3" y1="54" y2="272" stroke="#e4e7ea"/>
+<text x="293.3" y="290.0" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">+100</text>
+<line x1="396.7" x2="396.7" y1="54" y2="272" stroke="#e4e7ea"/>
+<text x="396.7" y="290.0" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">+200</text>
+<line x1="500.0" x2="500.0" y1="54" y2="272" stroke="#e4e7ea"/>
+<text x="500.0" y="290.0" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">+300</text>
+<line x1="603.3" x2="603.3" y1="54" y2="272" stroke="#e4e7ea"/>
+<text x="603.3" y="290.0" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">+400</text>
+<line x1="706.7" x2="706.7" y1="54" y2="272" stroke="#e4e7ea"/>
+<text x="706.7" y="290.0" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">+500</text>
+<line x1="810.0" x2="810.0" y1="54" y2="272" stroke="#e4e7ea"/>
+<text x="810.0" y="290.0" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e">+600</text>
+<path d="M190.0,70.0h17.6q4.0,0 4.0,4.0v10.0q0,4.0 -4.0,4.0h-17.6z" fill="#257de0"/>
+<path d="M191.8,79.0H231.5M191.8,75.0v8M231.5,75.0v8" stroke="#1f2328" stroke-width="1.5" fill="none"/>
+<text x="176.0" y="83.5" font-size="13.5" font-weight="400" text-anchor="end" fill="#1f2328">AB-JChess 20261215</text>
+<text x="241.5" y="84.0" font-size="14" font-weight="600" text-anchor="start" fill="#1f2328">+21</text>
+<path d="M190.0,112.0h133.4q4.0,0 4.0,4.0v10.0q0,4.0 -4.0,4.0h-133.4z" fill="#257de0"/>
+<path d="M297.0,121.0H359.8M297.0,117.0v8M359.8,117.0v8" stroke="#1f2328" stroke-width="1.5" fill="none"/>
+<text x="176.0" y="125.5" font-size="13.5" font-weight="400" text-anchor="end" fill="#1f2328">jqe (it014)</text>
+<text x="369.8" y="126.0" font-size="14" font-weight="600" text-anchor="start" fill="#1f2328">+133</text>
+<path d="M190.0,154.0h422.6q4.0,0 4.0,4.0v10.0q0,4.0 -4.0,4.0h-422.6z" fill="#257de0"/>
+<path d="M536.5,163.0H745.7M536.5,159.0v8M745.7,159.0v8" stroke="#1f2328" stroke-width="1.5" fill="none"/>
+<text x="176.0" y="167.5" font-size="13.5" font-weight="400" text-anchor="end" fill="#1f2328">pikajieqi-enhanced</text>
+<text x="755.7" y="168.0" font-size="14" font-weight="600" text-anchor="start" fill="#1f2328">+413</text>
+<path d="M190.0,196.0h460.3q4.0,0 4.0,4.0v10.0q0,4.0 -4.0,4.0h-460.3z" fill="#257de0"/>
+<path d="M570.2,205.0H798.4M570.2,201.0v8M798.4,201.0v8" stroke="#1f2328" stroke-width="1.5" fill="none"/>
+<text x="176.0" y="209.5" font-size="13.5" font-weight="400" text-anchor="end" fill="#1f2328">PikaJieQi (Mistboard)</text>
+<text x="808.4" y="210.0" font-size="14" font-weight="600" text-anchor="start" fill="#1f2328">+449</text>
+<path d="M190.0,238.0h467.3q4.0,0 4.0,4.0v10.0q0,4.0 -4.0,4.0h-467.3z" fill="#257de0"/>
+<path d="M577.7,247.0H804.4M577.7,243.0v8M804.4,243.0v8" stroke="#1f2328" stroke-width="1.5" fill="none"/>
+<text x="176.0" y="251.5" font-size="13.5" font-weight="400" text-anchor="end" fill="#1f2328">Pikafish jieqi_old</text>
+<text x="814.4" y="252.0" font-size="14" font-weight="600" text-anchor="start" fill="#1f2328">+456</text>
+<line x1="190.0" x2="190.0" y1="54" y2="272" stroke="#a8b0b8" stroke-width="1.5"/>
+</svg>

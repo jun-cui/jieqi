@@ -1,0 +1,69 @@
+name: makojie-ab
+
+on:
+  push:
+    paths:
+      - engine/makojie-ab/**
+      - engine/kit/**
+      - engine/profile-build/**
+      - train/**
+      - core/**
+      - .cargo/**
+      - Cargo.*
+      - .github/workflows/makojie-ab.yml
+  pull_request:
+    paths:
+      - engine/makojie-ab/**
+      - engine/kit/**
+      - engine/profile-build/**
+      - train/**
+      - core/**
+      - .cargo/**
+      - Cargo.*
+      - .github/workflows/makojie-ab.yml
+  # Also by hand, from the Actions tab.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20 # not GitHub's six hours, should an engine or a server keep a test waiting
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup update stable --no-self-update
+      - run: cargo test -p jieqi-engine-kit -p makojie-ab -p makojie-ab-loader --locked
+
+  # Without the instructions of the build machine: the portable network code.
+  portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RUSTFLAGS: -C target-cpu=x86-64
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup update stable --no-self-update
+      - run: cargo test -p jieqi-engine-kit -p makojie-ab -p makojie-ab-loader --locked
+
+  # The trainer against its engine, on the CPU: a few games, a network, its export.
+  pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - run: rustup update stable --no-self-update
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu && pip install -r train/requirements.txt
+      - run: cargo build --release -p makojie-ab-loader --locked
+      # Makojie AB as the training loop builds it, with a profile of its own search.
+      - run: rustup component add llvm-tools && cargo profile-build
+      - run: python -m jieqi_train selftest
+        working-directory: train

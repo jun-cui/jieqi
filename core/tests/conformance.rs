@@ -1,4 +1,4 @@
-//! The test vectors of jieqi-standard (spec 9), from `standard/conformance`.
+//! The test vectors of jieqi-standard (spec 9), in `tests/vectors`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,7 +7,7 @@ use jieqi_core::*;
 use serde_json::Value;
 
 fn path(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../standard/conformance").join(name)
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors").join(name)
 }
 
 fn text(name: &str) -> String {

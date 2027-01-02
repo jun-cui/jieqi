@@ -1,15 +1,16 @@
 """A training run of any engine of this repository: its folder, the loop over generations, the
 matches that rate each generation, the strength chart, and installing the newest network where
-the GUI runs it. An engine takes part by subclassing Run (Taida's is in ../taida), and a
+the GUI runs it. An engine takes part by subclassing Run (Makojie AB's is in ../makojie_ab), and a
 run's config.json says which engine it trains ("engine").
 
 Everything lives in `runs/<run>/`:
 
     config.json        settings; edit between sessions
-    state.json         where the loop is; written atomically after every step
+    state.json         where the loop is, and every match's result; written whole after every step
     nets/gen-N.jnn     the network of generation N (gen-0000 is the first)
-    matches/           match results
+    ratings.json       the rating of every generation
     progress.html      the strength chart
+    chart.svg          the same as a picture, for a README
     log.txt            everything the loop printed
 
 and whatever else the engine keeps there. The loop can be stopped at any moment (Ctrl+C, or the
@@ -47,20 +48,9 @@ DEFAULTS = {
     "anchor_games": 1000,
     # Fixed outside engines, each played every few generations (from generation "from", until
     # "until"): yardsticks that self-play ratings cannot inflate, one chart each. Any program
-    # that speaks the engine protocol can stand here, with "options" for it; "every": 0 turns
-    # one off. The standard's baseline engine measures a young run.
-    "outside": [
-        {
-            "name": "jieqi-baseline depth 2",
-            "command": "node standard/reference/engine/baseline.js",
-            "limits": "depth=2",
-            "nodes": 5000,
-            "games": 100,
-            "every": 4,
-            "until": 60,
-            "threads": 8,
-        },
-    ],
+    # that speaks the engine protocol can stand here (train/README.md has an example); "every": 0
+    # turns one off.
+    "outside": [],
     # Another run whose charts against the same outside engines are drawn faintly behind this
     # run's, to compare the two.
     "compare_with": None,
@@ -81,19 +71,6 @@ def short(value) -> str:
     if isinstance(value, (list, tuple)):
         return "/".join(short(v) for v in value)
     return f"{value:g}" if isinstance(value, float) else str(value)
-
-
-def scheduled(schedule, g: int, before=None):
-    """A setting's value for generation g: the setting itself, or from a schedule of
-    [from, value] steps the value of the last step that has begun; before the first one,
-    `before`, or else the first step's value."""
-    if not isinstance(schedule, (list, tuple)):
-        return schedule
-    value = schedule[0][1] if before is None else before
-    for start, v in schedule:
-        if g >= start:
-            value = v
-    return value
 
 
 def summary(output: str) -> dict:
@@ -141,7 +118,7 @@ class Run:
     #: Settings whose change between sessions is marked on the charts.
     TRACKED: tuple = ()
     #: The run's folders.
-    FOLDERS: tuple = ("nets", "matches")
+    FOLDERS: tuple = ("nets",)
     #: The engine's program, which also plays matches against outside engines (its `arena`
     #: command, from engine/kit).
     PROGRAM: Path = Path()
@@ -206,11 +183,6 @@ class Run:
         """Plays generation a against generation b; returns wins, draws and losses of a (and
         its pentanomial counts, if the engine counts them)."""
         raise NotImplementedError
-
-    def describe_change(self, key: str, before, now, n: int) -> str | None:
-        """How the charts label a change of a tracked setting from generation n on; None if,
-        for generation n, nothing changes."""
-        return f"{key} {short(before)} → {short(now)}"
 
     # --- bookkeeping ----------------------------------------------------------------------
 
@@ -342,9 +314,21 @@ class Run:
         """Puts generation g's network next to a copy of the engine (in engines/<run> unless
         `install_to` says otherwise), where the GUI can run it."""
         target = REPO / self.config["install_to"].format(run=self.name)
-        install_program(self.PROGRAM, self.net(g), target, self.NETWORK, lambda text: self.log(f"generation {g}: {text}"))
+        install_program(
+            self.PROGRAM, self.net(g), target, self.NETWORK, lambda text: self.log(f"generation {g}: {text}")
+        )
 
     # --- the loop --------------------------------------------------------------------------
+
+    def check_settings(self):
+        """Refuses a run with settings that nothing reads: one trained by an earlier recipe, or one
+        whose config.json has a slip in it."""
+        unknown = sorted(set(self.config) - {"engine", *DEFAULTS, *self.DEFAULTS})
+        if unknown:
+            raise SystemExit(
+                f"run {self.name}: config.json has settings that are unknown here: {', '.join(unknown)}. "
+                "If an earlier recipe trained it, start a new run under another name"
+            )
 
     def note_changes(self):
         """Marks a change since the last session in how training runs (a tracked setting, or the
@@ -352,14 +336,14 @@ class Run:
         n = self.state["generation"] + 1
         before, now = self.state["settings"], {key: self.config[key] for key in self.TRACKED}
         changes = [
-            self.describe_change(key, before[key], now[key], n)
+            f"{key} {short(before[key])} → {short(now[key])}"
             for key in now
             if key in before and before[key] != now[key]
         ]
         known, signature = self.state["engine_signature"], self.signature()
         if None not in (known, signature) and signature != known:
             changes.append("new search")
-        if label := ", ".join(filter(None, changes)):
+        if label := ", ".join(changes):
             self.mark(n, label)
             self.log(f"from generation {n} on: {label}")
         self.state["settings"] = now
@@ -367,6 +351,7 @@ class Run:
             self.state["engine_signature"] = signature
 
     def run(self, hours: float | None = None, generations: int | None = None):
+        self.check_settings()
         self.prepare()
         deadline = time.time() + hours * 3600 if hours else None
         stop_generation = self.state["generation"] + generations if generations else None

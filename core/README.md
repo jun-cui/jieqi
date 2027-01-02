@@ -1,6 +1,6 @@
 # jieqi-core
 
-The rules of Jieqi (揭棋) in Rust: a bitboard with strictly legal move generation, and on top of it the positions, games, shuffles and records defined by [jieqi-standard](../standard). There is no search and no evaluation. It is meant as the ground to build engines, arbiters and tools on.
+The rules of Jieqi (揭棋) in Rust: a bitboard with strictly legal move generation, and on top of it the positions, games, shuffles and records defined by [jieqi-standard](https://github.com/jun-cui/jieqi-apps/tree/main/standard). There is no search and no evaluation. It is meant as the ground to build engines, arbiters and tools on.
 
 ## Crates
 
@@ -20,7 +20,7 @@ The board holds only what everyone can see. What a party knows about the hidden 
 
 ```toml
 [dependencies]
-jieqi-core = { git = "https://github.com/jun-cui/jieqi" }
+jieqi-core = { git = "https://github.com/jun-cui/makojie" }
 ```
 
 An engine that needs neither records nor shuffles can turn them off with `default-features = false`. Crates in this repository write `jieqi-core.workspace = true`, which has them off, and add the features they need.
@@ -92,7 +92,7 @@ cargo run --release --example tree_count -- 4  # tree counts split by the first 
 
 Conforms to jieqi-standard: Rules, Positions, Moves, Traditional notation, Record reader, Record writer. For an Arbiter, the library provides everything but the program that runs the game. The Engine and Host classes are about programs that speak the engine protocol, which is not part of this library.
 
-[`tests/conformance.rs`](tests/conformance.rs) runs all the vectors in [`standard/conformance`](../standard/conformance).
+[`tests/conformance.rs`](tests/conformance.rs) runs all the vectors in [`tests/vectors`](tests/vectors).
 
 ## Speed
 

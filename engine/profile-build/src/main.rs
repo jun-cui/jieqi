@@ -1,10 +1,10 @@
-//! Builds Taida with a profile of its own search, as chess engines are built: compiled with
-//! counters in it, the program searches the positions of `taida bench`; compiled again, it is
+//! Builds Makojie AB with a profile of its own search, as chess engines are built: compiled with
+//! counters in it, the program searches the positions of `makojie-ab bench`; compiled again, it is
 //! laid out for what they counted, such as which way each branch goes and which calls are worth
 //! inlining. It plays the same, node for node, only faster.
 //!
 //! `cargo profile-build` runs this (an alias in `.cargo/config.toml`). The result takes the place
-//! of what `cargo build --release -p taida` makes, `target/release/taida`. Whatever has
+//! of what `cargo build --release -p makojie-ab` makes, `target/release/makojie-ab`. Whatever has
 //! not changed since the last time is neither compiled nor counted again.
 
 use std::env::consts::EXE_SUFFIX;
@@ -28,13 +28,13 @@ fn profile_build() -> Result<(), Box<dyn Error>> {
     let profdata = llvm_profdata()?;
     env::set_current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))?;
     let folder = env::current_dir()?.join("target").join("profile-build");
-    let program = folder.join("release").join(format!("taida{EXE_SUFFIX}"));
-    let counts = folder.join("taida.profraw");
-    let profile = folder.join("taida.profdata");
+    let program = folder.join("release").join(format!("makojie-ab{EXE_SUFFIX}"));
+    let counts = folder.join("makojie-ab.profraw");
+    let profile = folder.join("makojie-ab.profdata");
 
     build(&format!("-Cprofile-generate={}", folder.display()), Some(&folder))?;
     if modified(&profile) < modified(&program) {
-        eprintln!("{:>12} taida bench", "Profiling");
+        eprintln!("{:>12} makojie-ab bench", "Profiling");
         // With the zero network, the quickest to search. A trained one makes no better a profile.
         let mut bench = Command::new(program);
         bench.arg("bench").env_remove("JIEQI_NET").env("LLVM_PROFILE_FILE", &counts);
@@ -57,10 +57,10 @@ fn llvm_profdata() -> Result<PathBuf, Box<dyn Error>> {
     Ok(tool)
 }
 
-/// Builds Taida with one more compiler flag, in the target folder `target` or the usual one.
+/// Builds Makojie AB with one more compiler flag, in the target folder `target` or the usual one.
 fn build(flag: &str, target: Option<&Path>) -> Result<(), Box<dyn Error>> {
     let mut cargo = Command::new("cargo");
-    cargo.args(["build", "--release", "--package", "taida"]);
+    cargo.args(["build", "--release", "--package", "makojie-ab"]);
     if let Some(target) = target {
         cargo.arg("--target-dir").arg(target);
     }

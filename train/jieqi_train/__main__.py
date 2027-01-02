@@ -15,17 +15,24 @@ A run's config.json says which engine it trains; --engine chooses it for a new r
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import sys
 
-from taida.run import TaidaRun
-
 from .runs import REPO, Run
 
-# The engines whose networks this package trains, by the name a run's config.json gives.
-ENGINES: dict[str, type[Run]] = {"taida": TaidaRun}
-DEFAULT_ENGINE = "taida"
-DEFAULT_RUN = "taida"
+# The engines whose networks this package trains, by the name a run's config.json gives, and where
+# each one's part of the training is. Only the part that is needed is loaded, so that no engine's
+# training takes what only another's uses.
+ENGINES = {"makojie-ab": "makojie_ab.run:MakojieAbRun"}
+DEFAULT_ENGINE = "makojie-ab"
+DEFAULT_RUN = "makojie-ab"
+
+
+def engine_run(engine: str) -> type[Run]:
+    """The part that `engine` has in its training."""
+    module, name = ENGINES[engine].split(":")
+    return getattr(importlib.import_module(module), name)
 
 
 def open_run(name: str, engine: str | None = None, new: bool = False) -> Run:
@@ -41,7 +48,7 @@ def open_run(name: str, engine: str | None = None, new: bool = False) -> Run:
     kind = saved or engine or (name if name in ENGINES else DEFAULT_ENGINE)
     if kind not in ENGINES:
         raise SystemExit(f"no engine named {kind}; there is {', '.join(ENGINES)}")
-    return ENGINES[kind](name)
+    return engine_run(kind)(name)
 
 
 def main(argv=None):
@@ -77,7 +84,7 @@ def main(argv=None):
         run.report()
         print(run.dir / "progress.html")
     elif args.command == "selftest":
-        return ENGINES[args.engine].selftest()
+        return engine_run(args.engine).selftest()
     elif args.command == "status":
         state = open_run(args.run).state
         print(json.dumps({**state, "matches": len(state["matches"])}, indent=1))

@@ -1,5 +1,5 @@
 //! Shuffles, layouts and commitments for Jieqi (揭棋), as defined by
-//! [jieqi-standard](https://github.com/jun-cui/jieqi/tree/main/standard) (spec 6).
+//! [jieqi-standard](https://github.com/jun-cui/jieqi-apps/tree/main/standard) (spec 6).
 //!
 //! * [`draw_layout`] draws a layout from a source of random words: a [`SecureStream`] in real
 //!   games, a [`SeedStream`] in research. An engine can also use it with a source of its own to

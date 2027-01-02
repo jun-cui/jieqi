@@ -1,65 +1,80 @@
-# jieqi
+<div align="center">
 
-Everything for playing and analyzing Jieqi (揭棋) by computer: a standard, a rules library, the engine Taida, a GUI and an arena. All of it is written for Jieqi itself. None of it is a fork of a chess or Xiangqi program.
+<img src="assets/logo.svg" alt="" width="132">
 
-| Module | Contents | Written in |
+# Makojie
+
+**Strong engines for Jieqi (揭棋), the Xiangqi variant with hidden pieces.**
+
+[![Tests](https://github.com/jun-cui/makojie/actions/workflows/makojie-ab.yml/badge.svg)](https://github.com/jun-cui/makojie/actions/workflows/makojie-ab.yml)
+[![Release](https://img.shields.io/github/v/release/jun-cui/makojie)](https://github.com/jun-cui/makojie/releases)
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+</div>
+
+In Jieqi every piece but the General starts face down, shuffled, and is turned over when it first moves. So every game is a game of calculation and of odds. Makojie was written for exactly that, from scratch and in Rust. It is no fork of a chess or Xiangqi program, and its network learned from nothing but games against itself.
+
+| Engine | | |
 |---|---|---|
-| [`standard`](standard) | jieqi-standard: the rules, the glossary, the formats for positions, moves and game records, shuffles, the engine protocol (JEP), test vectors and a reference implementation | Markdown, JavaScript |
-| [`core`](core) | jieqi-core: bitboards and strictly legal move generation, positions, games, shuffles and records | Rust |
-| [`engine`](engine) | Taida: alpha-beta search with exact chance nodes for every reveal and an efficiently updatable neural network; the kit it is built on (the engine protocol and UCI, limits, matches) | Rust |
-| [`train`](train) | Training the engine's network by self-play alone, from zero, with a strength chart | Python, Rust |
-| [`gui`](gui) | Jieqi GUI: play and analyze with any engine | JavaScript |
-| [`arena`](arena) | Jieqi Arena: matches between two engines, with the arena as the arbiter | JavaScript |
-| [`bridge`](bridge) | Jieqi bridge: the other Jieqi engines (AB-JChess, jqe, Pikafish's Jieqi branches), which speak UCI, run as JEP engines | JavaScript |
-| [`shared`](shared) | What the GUI and the arena share: the local server, the engine list, the board | JavaScript |
+| [**Makojie&nbsp;AB**](engine/makojie-ab) | Alpha-beta search with exact chance nodes for every reveal, and an efficiently updatable neural network (NNUE) | [Download](https://github.com/jun-cui/makojie/releases) |
+| **Makojie&nbsp;MCTS** | Monte Carlo tree search with a transformer | Planned |
 
-## How the modules fit together
+## Strength
 
-```
-             ┌──► core ───► engine ◄──► train
-standard ────┤                 │
-             └──► gui, arena ◄─ JEP ◄── bridge ◄── UCI ── other engines
-```
+Makojie AB came out ahead of all five Jieqi engines it was tested against.
 
-- `standard` depends on none of the others. Where a program and its documents disagree, the program is wrong.
-- `core` implements the standard. Its tests run the vectors in [`standard/conformance`](standard/conformance).
-- The engine in `engine` takes its rules from `core` and speaks JEP through the engine kit.
-- `train` runs the engine's self-play and trains its network; the engine reads the networks it writes.
-- `gui` and `arena` take their rules from the reference implementation in [`standard/reference`](standard/reference) and know engines only through JEP, so they run any engine that speaks it. Both find the engines in `engines/` by themselves.
-- The other Jieqi engines speak UCI, in the dialect of Pikafish's Jieqi branch. `bridge` speaks JEP for them, with the reference implementation's rules, so the GUI and the arena run them as well. The engine here speaks that dialect too, so it also runs in hosts written for it, such as JieqiBox.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/strength-dark.svg">
+  <img src="assets/strength-light.svg" alt="Elo difference between Makojie AB and five other Jieqi engines" width="880">
+</picture>
 
-## Getting started
+| Opponent | Games | Won | Drawn | Lost | Points | Elo |
+|---|---:|---:|---:|---:|---:|---:|
+| [AB-JChess](https://github.com/lxsgx23/AB-JChess) (15 December 2026) | 1,000 | 517 | 26 | 457 | 53.0% | **+21** ± 19 |
+| [jqe](https://github.com/devinokeefe/jieqi) (network it014) | 400 | 269 | 8 | 123 | 68.3% | **+133** ± 30 |
+| [pikajieqi-enhanced](https://github.com/CoderYiXin/pikajieqi-enhanced) (7d5ca26) | 200 | 183 | 0 | 17 | 91.5% | **+413** ± 101 |
+| [PikaJieQi (Mistboard)](https://github.com/brianhliou/pikafish-jieqi-wasm) (bcc83f8) | 200 | 185 | 2 | 13 | 93.0% | **+449** ± 110 |
+| [Pikafish, branch jieqi_old](https://github.com/official-pikafish/Pikafish/tree/jieqi_old) (23b9466) | 200 | 186 | 1 | 13 | 93.3% | **+456** ± 110 |
 
-You need Node.js 22.12 or newer for the GUI, the arena and the bridge, and Rust 1.89 or newer for the core and the engine. The standard alone needs Node.js 20 and nothing to install.
+2,000 games at 100 ms a move, one thread and 64 MB of hash for each engine, on an AMD Ryzen 7 7800X3D. Every random deal was played twice with the colors swapped, which takes most of the luck out of the result. The [Jieqi Arena](https://github.com/jun-cui/jieqi-apps) was the arbiter and told each engine only what its side may know. The intervals are 95%.
+
+## Training
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/training-dark.svg">
+  <img src="assets/training-light.svg" alt="Elo by generation of training" width="880">
+</picture>
+
+Generation 0 knows the rules and nothing else. 256 generations later the network had learned from **3.6 million games** against itself, 382 million positions, in **33 hours on a single PC** (a Ryzen 7 7800X3D and a Radeon RX 7900 XTX). No human game, no opening book and no other engine had any part in it.
+
+Nearly all of the strength was there after 64 generations, in eight and a half hours: the last generation beats that one by 18 ± 11 Elo. The ratings come from matches between the generations, so they show the progress of the training and not the distance to other engines.
+
+How it works, and how to train a network yourself: [train](train).
+
+## Using it
+
+Download Makojie AB from the [releases](https://github.com/jun-cui/makojie/releases) and unzip it. The program is an engine, so it needs a GUI or another host to talk to:
+
+- **[Jieqi GUI and Arena](https://github.com/jun-cui/jieqi-apps)**: put the folder into `engines/`, and both find it.
+- **Any host for Pikafish's Jieqi branch**, such as JieqiBox: it speaks that dialect of UCI.
+
+To build it yourself you need [Rust](https://rustup.rs) 1.89 or newer. The network, `makojie-ab.jnn`, is in every release and belongs next to the program.
 
 ```bash
-npm install       # once: it links the packages here to each other, and downloads nothing
-npm run gui       # the GUI, in a window of its own
-npm run arena     # the arena
+cargo build --release -p makojie-ab     # target/release/makojie-ab(.exe)
 ```
 
-On Windows, `gui.cmd` and `arena.cmd` do all of that with a double click.
+## What is where
 
-To play or test against AB-JChess, jqe or an engine of Pikafish's Jieqi branches, put it in `engines/<name>/` with an `engine.json`; [`bridge`](bridge) says how, and where each comes from.
+| | |
+|---|---|
+| [`engine/makojie-ab`](engine/makojie-ab) | Makojie AB: how it plays, its options and its tools |
+| [`engine/kit`](engine/kit) | What every engine here shares: the protocols, clocks, matches |
+| [`core`](core) | The rules of Jieqi as a library: fast, strictly legal move generation, positions, games and records |
+| [`train`](train) | The training, from zero to a network |
 
-```bash
-npm run viewer    # the standard's record viewer, at http://localhost:8080/viewer/
-npm run check     # the tests and checks of every module
-```
-
-To train the engine (on Windows with an AMD Radeon card; see [`train`](train) for others):
-
-```powershell
-powershell -ExecutionPolicy Bypass -File train\setup.ps1   # once
-.\train.cmd 3                                              # three hours; run it again to continue
-```
-
-The Rust crates are one Cargo workspace and the JavaScript packages one npm workspace, so `cargo` and `npm` also work from here: `cargo test --workspace --all-features`, `npm test -w jieqi-arena`. Each module has a README of its own.
-
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+Corrections and ideas are welcome: see [CONTRIBUTING](CONTRIBUTING.md).
 
 ## License
 
-[MIT](LICENSE), except for the specifications, schemas and documentation of the standard, which are under [CC BY 4.0](standard/LICENSE-DOCS.md).
+[MIT](LICENSE)

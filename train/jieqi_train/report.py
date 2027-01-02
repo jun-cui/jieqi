@@ -1,4 +1,5 @@
-"""progress.html: the strength of every generation, in one self-contained page."""
+"""progress.html: the strength of every generation, in one self-contained page; and chart.svg, its
+first chart as a picture, for a README."""
 
 from __future__ import annotations
 
@@ -52,6 +53,15 @@ th {{ color:var(--muted); font-weight:500; }}
 <tbody>{rows}</tbody></table></div>
 <p class="note">Each generation plays its predecessor on paired layouts (every layout twice, colors swapped) at fixed nodes, and older generations now and then, and all results are fitted together. These ratings compare networks searching with today's engine, and drift upward against outside opponents; the charts against fixed outside engines show neither effect.</p>
 </main></body></html>
+"""
+
+PICTURE = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" font-family="system-ui,-apple-system,'Segoe UI',sans-serif">
+<style>
+svg {{ --muted:#6b675f; --accent:#b4382c; --grid:#e4e0d8; }}
+@media (prefers-color-scheme: dark) {{ svg {{ --muted:#9a958c; --accent:#e0685a; --grid:#33302d; }} }}
+</style>
+{chart}
+</svg>
 """
 
 # A chart's size, and the room around its curves; above them there is more if it takes more than
@@ -172,19 +182,22 @@ def _chart(points: list, events: list, bandwidth: float, color="var(--accent)", 
     for i in range(math.floor(lo / step) + 1, math.ceil(hi / step)):
         at = y(i * step)
         parts.append(_tag("line", x1=LEFT, x2=WIDTH - RIGHT, y1=at, y2=at, stroke="var(--grid)"))
-        parts.append(_tag("text", f"{i * step:.0f}", x=LEFT - 8, y=at + 4, text_anchor="end", font_size=12, fill=MUTED))
+        parts.append(_tag("text", f"{i * step:.0f}", x=LEFT - 8, y=at + 4, text_anchor="end", font_size=12,
+                          fill=MUTED))
     step = max(1, int(_nice_step((x1 - x0) / 10)))
     for g in range(math.ceil(x0 / step) * step, x1 + 1, step):
         parts.append(_tag("text", str(g), x=x(g), y=HEIGHT - 12, text_anchor="middle", font_size=12, fill=MUTED))
     for (line, label), (row, at, anchor) in zip(labels, places):
-        parts.append(_tag("line", x1=line, x2=line, y1=top - 4, y2=HEIGHT - BOTTOM, stroke=MUTED, stroke_dasharray="3 4"))
+        parts.append(_tag("line", x1=line, x2=line, y1=top - 4, y2=HEIGHT - BOTTOM, stroke=MUTED,
+                          stroke_dasharray="3 4"))
         parts.append(_tag("text", html.escape(label), x=at, y=12 + LABEL_ROW * row, text_anchor=anchor,
                           font_size=LABEL_SIZE, fill=MUTED))
     curves(ghost_trend, ghost_cuts, stroke=MUTED, stroke_opacity=".55", stroke_width=2, stroke_dasharray="6 4")
     for g, elo, _ in ghost:
         dot(g, elo, f"the other run, generation {g}: {elo:.0f}", r=2.6, fill=MUTED, fill_opacity=".45")
     for g, low, high in intervals:
-        parts.append(_tag("line", x1=x(g), x2=x(g), y1=y(low), y2=y(high), stroke=color, stroke_opacity=".3", stroke_width=2))
+        parts.append(_tag("line", x1=x(g), x2=x(g), y1=y(low), y2=y(high), stroke=color, stroke_opacity=".3",
+                          stroke_width=2))
     for g, elo, error in points:
         tip = f"generation {g}: {elo:.0f} ± {1.96 * error:.0f}"
         dot(g, elo, tip, r=3.4 if bars else 2.6, fill=color, fill_opacity=".75" if bars else ".3")
@@ -248,9 +261,9 @@ def _row(g: int, info: dict, rating: tuple | None) -> str:
 
 
 def write(path: Path, engine: str, state: dict, ratings: dict, other: dict | None = None):
-    """Writes a run's page: the `state` of a run of `engine`, and its `ratings`, the Elo and the
-    standard error of each player. `other` is the state of another run, whose results against the
-    same outside engines are drawn faintly behind this run's."""
+    """Writes a run's page, and its chart.svg beside it: the `state` of a run of `engine`, and its
+    `ratings`, the Elo and the standard error of each player. `other` is the state of another run,
+    whose results against the same outside engines are drawn faintly behind this run's."""
     generations = {int(g): info for g, info in state["generations"].items()}
     rated = {g: ratings[f"gen-{g:04d}"] for g in sorted(generations) if f"gen-{g:04d}" in ratings}
     points = [(g, elo, error) for g, (elo, error) in rated.items()]
@@ -261,14 +274,18 @@ def write(path: Path, engine: str, state: dict, ratings: dict, other: dict | Non
         "Training positions": f"{sum(info.get('positions', 0) for info in generations.values()):,}",
         "Hours of training": f"{state['seconds'] / 3600:.1f}",
     }
+    chart = _chart(points, _marked(state), bandwidth=4)
     page = PAGE.format(
         engine=html.escape(engine),
         run=html.escape(state["run"]),
         updated=time.strftime("%Y-%m-%d %H:%M"),
         tiles="".join(f'<div class="tile"><b>{value}</b><span>{name}</span></div>' for name, value in tiles.items()),
-        chart=_chart(points, _marked(state), bandwidth=4),
+        chart=chart,
         anchor_chart=_outside_charts(state, other),
         rows="".join(_row(g, generations[g], rated.get(g)) for g in sorted(generations, reverse=True)),
     )
     with replacing(path) as new:
         new.write_text(page, encoding="utf-8")
+    if points:
+        with replacing(path.with_name("chart.svg")) as new:
+            new.write_text(PICTURE.format(width=WIDTH, height=HEIGHT, chart=chart), encoding="utf-8")

@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "core/crates/*", "engine/kit", "engine/taida", "engine/profile-build", "train/taida/loader"]
+members = ["core", "core/crates/*", "engine/kit", "engine/makojie-ab", "engine/profile-build", "train/makojie_ab/loader"]
 resolver = "3"
 
 [workspace.package]
@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
-repository = "https://github.com/jun-cui/jieqi"
+repository = "https://github.com/jun-cui/makojie"
 
 [workspace.dependencies]
 jieqi-board = { path = "core/crates/board", version = "0.1.0" }
@@ -16,7 +16,7 @@ jieqi-engine-kit = { path = "engine/kit", version = "0.1.0" }
 jieqi-game = { path = "core/crates/game", version = "0.1.0" }
 jieqi-record = { path = "core/crates/record", version = "0.1.0" }
 jieqi-shuffle = { path = "core/crates/shuffle", version = "0.1.0", default-features = false }
-taida = { path = "engine/taida", version = "0.2.0" }
+makojie-ab = { path = "engine/makojie-ab", version = "1.0.0" }
 
 getrandom = "0.4"
 indexmap = { version = "2", features = ["serde"] }

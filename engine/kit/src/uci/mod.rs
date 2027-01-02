@@ -14,9 +14,7 @@
 //! the order R A C P N B; then moves with what they revealed: the moving dark piece's identity in its
 //! side's case, then the captured dark piece's in the victim's case if whoever's game it is was told
 //! it. The engine searches from the view of the side to move. Scores are given as `cp`, 430 times
-//! the logit of the expected score, as jqe and AB-JChess count them, so that the bridge of this
-//! repository (bridge/uci.js) reads back the expected score the engine reported; a proven result
-//! is a `mate`.
+//! the logit of the expected score, as jqe and AB-JChess count them; a proven result is a `mate`.
 //!
 //! `searchmoves`, and `banmoves` as Pikafish's hosts send it before `go`, leave the search only some
 //! of the moves to choose from.
